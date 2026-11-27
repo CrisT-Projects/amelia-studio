@@ -12,6 +12,23 @@ interface AuthFormProps {
   initialError?: string;
 }
 
+function translateAuthError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes("rate limit")) {
+    return "Se alcanzó el límite temporal de envío de correos. Espera unos minutos o ingresa con tu contraseña.";
+  }
+  if (lower.includes("invalid login")) {
+    return "Correo o contraseña incorrectos. Intenta de nuevo o usa Magic Link.";
+  }
+  if (lower.includes("email not confirmed")) {
+    return "Tu correo aún no está confirmado. Revisa tu bandeja de entrada o carpeta de spam.";
+  }
+  if (lower.includes("already registered")) {
+    return "Este correo ya tiene una cuenta registrada. Usa la pestaña Ingresar o Magic Link.";
+  }
+  return message;
+}
+
 export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps) {
   const router = useRouter();
   const [tab, setTab] = useState<AuthTab>(initialMode);
@@ -81,13 +98,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
           });
 
         if (signInError) {
-          if (signInError.message.toLowerCase().includes("invalid login")) {
-            setError("Correo o contraseña incorrectos. Intenta de nuevo o usa Magic Link.");
-          } else if (signInError.message.toLowerCase().includes("email not confirmed")) {
-            setError("Tu correo aún no está confirmado. Revisa tu bandeja de entrada.");
-          } else {
-            setError(signInError.message);
-          }
+          setError(translateAuthError(signInError.message));
           setLoading(false);
           return;
         }
@@ -123,7 +134,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
         });
 
         if (signUpError) {
-          setError(signUpError.message);
+          setError(translateAuthError(signUpError.message));
           setLoading(false);
           return;
         }
@@ -152,7 +163,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
         });
 
         if (otpError) {
-          setError(otpError.message);
+          setError(translateAuthError(otpError.message));
           setLoading(false);
           return;
         }

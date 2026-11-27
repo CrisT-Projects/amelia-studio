@@ -1,3 +1,4 @@
+import nodemailer from "nodemailer";
 import { Resend } from "resend";
 import { formatDateSpanish, formatTime12h } from "./availability";
 import { formatCurrency, formatDuration } from "./themes";
@@ -24,24 +25,11 @@ export interface NewAppointmentEmailPayload {
 
 export async function sendNewAppointmentNotification(
   payload: NewAppointmentEmailPayload
-): Promise<{ sent: boolean; reason?: string }> {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
+): Promise<{ sent: boolean; provider?: "smtp" | "resend"; reason?: string }> {
   const recipient =
     payload.toEmail?.trim() ||
     process.env.NOTIFICATION_TO_EMAIL?.trim() ||
     "yosisgamarra@gmail.com";
-
-  if (!apiKey) {
-    console.warn(
-      "[AMELIA Email] RESEND_API_KEY no configurada. Correo de alerta omitido para:",
-      recipient
-    );
-    return { sent: false, reason: "missing_api_key" };
-  }
-
-  const fromEmail =
-    process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
-    `${payload.brandName} <onboarding@resend.dev>`;
 
   const dateLabel = formatDateSpanish(payload.appointmentDate);
   const timeRange = `${formatTime12h(payload.startTime)} – ${formatTime12h(payload.endTime)}`;
@@ -51,6 +39,10 @@ export async function sendNewAppointmentNotification(
     payload.currencyLocale
   );
   const durationFormatted = formatDuration(payload.totalDurationMinutes);
+
+  const subject = `Nueva cita: ${payload.clientName} · ${payload.appointmentDate} (${formatTime12h(
+    payload.startTime
+  )})`;
 
   const addonsHtml =
     payload.addons.length > 0
@@ -69,11 +61,12 @@ export async function sendNewAppointmentNotification(
       : `<li style="margin:4px 0;color:#857a70;">Sin adicionales</li>`;
 
   const html = `
-    <div style="font-family:'Helvetica Neue',Arial,sans-serif;background:#f5efe7;padding:32px 16px;color:#171412;">
-      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #dfd3c3;border-radius:16px;overflow:hidden;">
-        <div style="background:#171412;color:#faf6f0;padding:24px 28px;">
-          <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#d6b994;">Nueva Reserva Recibida</p>
-          <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.06em;">${escapeHtml(
+    <div style="font-family:'Helvetica Neue',Arial,sans-serif;background:#f6efe7;padding:32px 16px;color:#1b1410;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #decbb6;border-radius:16px;overflow:hidden;">
+        <div style="height:6px;background:linear-gradient(90deg,#1c1410,#a86434);"></div>
+        <div style="background:#1c1410;color:#fcf7f1;padding:24px 28px;">
+          <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">Nueva Reserva Recibida</p>
+          <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.12em;">${escapeHtml(
             payload.brandName
           )}</h1>
         </div>
@@ -84,28 +77,28 @@ export async function sendNewAppointmentNotification(
 
           <table style="width:100%;border-collapse:collapse;margin-bottom:20px;font-size:14px;">
             <tr>
-              <td style="padding:10px 0;border-bottom:1px solid #efe7dd;color:#6c6056;width:36%;">Clienta</td>
-              <td style="padding:10px 0;border-bottom:1px solid #efe7dd;font-weight:600;">${escapeHtml(
+              <td style="padding:10px 0;border-bottom:1px solid #efe3d5;color:#6f5b4c;width:36%;">Clienta</td>
+              <td style="padding:10px 0;border-bottom:1px solid #efe3d5;font-weight:600;">${escapeHtml(
                 payload.clientName
-              )}<br/><span style="font-weight:400;color:#6c6056;font-size:13px;">${escapeHtml(
+              )}<br/><span style="font-weight:400;color:#6f5b4c;font-size:13px;">${escapeHtml(
                 payload.clientEmail
               )}</span></td>
             </tr>
             <tr>
-              <td style="padding:10px 0;border-bottom:1px solid #efe7dd;color:#6c6056;">Fecha</td>
-              <td style="padding:10px 0;border-bottom:1px solid #efe7dd;font-weight:600;text-transform:capitalize;">${escapeHtml(
+              <td style="padding:10px 0;border-bottom:1px solid #efe3d5;color:#6f5b4c;">Fecha</td>
+              <td style="padding:10px 0;border-bottom:1px solid #efe3d5;font-weight:600;text-transform:capitalize;">${escapeHtml(
                 dateLabel
               )}</td>
             </tr>
             <tr>
-              <td style="padding:10px 0;border-bottom:1px solid #efe7dd;color:#6c6056;">Horario</td>
-              <td style="padding:10px 0;border-bottom:1px solid #efe7dd;font-weight:600;">${escapeHtml(
+              <td style="padding:10px 0;border-bottom:1px solid #efe3d5;color:#6f5b4c;">Horario</td>
+              <td style="padding:10px 0;border-bottom:1px solid #efe3d5;font-weight:600;">${escapeHtml(
                 timeRange
               )} (${escapeHtml(durationFormatted)})</td>
             </tr>
             <tr>
-              <td style="padding:10px 0;border-bottom:1px solid #efe7dd;color:#6c6056;">Servicio principal</td>
-              <td style="padding:10px 0;border-bottom:1px solid #efe7dd;font-weight:600;">${escapeHtml(
+              <td style="padding:10px 0;border-bottom:1px solid #efe3d5;color:#6f5b4c;">Servicio principal</td>
+              <td style="padding:10px 0;border-bottom:1px solid #efe3d5;font-weight:600;">${escapeHtml(
                 payload.mainServiceName
               )} · ${formatCurrency(
                 payload.mainServicePrice,
@@ -114,12 +107,12 @@ export async function sendNewAppointmentNotification(
               )}</td>
             </tr>
             <tr>
-              <td style="padding:10px 0;border-bottom:1px solid #efe7dd;color:#6c6056;vertical-align:top;">Adicionales</td>
-              <td style="padding:10px 0;border-bottom:1px solid #efe7dd;"><ul style="margin:0;padding-left:18px;">${addonsHtml}</ul></td>
+              <td style="padding:10px 0;border-bottom:1px solid #efe3d5;color:#6f5b4c;vertical-align:top;">Adicionales</td>
+              <td style="padding:10px 0;border-bottom:1px solid #efe3d5;"><ul style="margin:0;padding-left:18px;">${addonsHtml}</ul></td>
             </tr>
             <tr>
-              <td style="padding:12px 0;color:#6c6056;font-weight:600;">Total estimado</td>
-              <td style="padding:12px 0;font-size:18px;font-weight:700;color:#171412;">${escapeHtml(
+              <td style="padding:12px 0;color:#6f5b4c;font-weight:600;">Total estimado</td>
+              <td style="padding:12px 0;font-size:18px;font-weight:700;color:#a86434;">${escapeHtml(
                 totalFormatted
               )}</td>
             </tr>
@@ -127,9 +120,9 @@ export async function sendNewAppointmentNotification(
 
           ${
             payload.notes?.trim()
-              ? `<div style="background:#f9f5ef;border:1px solid #e6dacb;border-radius:10px;padding:12px 14px;margin-bottom:20px;">
-                  <p style="margin:0 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#6c6056;">Notas de la clienta</p>
-                  <p style="margin:0;font-size:14px;color:#171412;">${escapeHtml(payload.notes.trim())}</p>
+              ? `<div style="background:#f9f4ee;border:1px solid #decbb6;border-radius:10px;padding:12px 14px;margin-bottom:20px;">
+                  <p style="margin:0 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#a86434;">Notas de la clienta</p>
+                  <p style="margin:0;font-size:14px;color:#1b1410;">${escapeHtml(payload.notes.trim())}</p>
                 </div>`
               : ""
           }
@@ -142,30 +135,84 @@ export async function sendNewAppointmentNotification(
     </div>
   `;
 
-  try {
-    const resend = new Resend(apiKey);
-    const { error } = await resend.emails.send({
-      from: fromEmail,
-      to: [recipient],
-      subject: `Nueva cita: ${payload.clientName} · ${payload.appointmentDate} (${formatTime12h(
-        payload.startTime
-      )})`,
-      html,
-    });
+  // 1. Primary: Gmail / Custom SMTP (works without a custom domain)
+  const smtpUser = process.env.SMTP_USER?.trim();
+  const smtpPass = process.env.SMTP_PASS?.replace(/\s+/g, "").trim();
 
-    if (error) {
-      console.error("[AMELIA Email] Error enviando correo vía Resend:", error);
-      return { sent: false, reason: error.message };
+  if (smtpUser && smtpPass) {
+    try {
+      const smtpHost = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
+      const smtpPort = Number(process.env.SMTP_PORT || 465);
+      const transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpPort === 465,
+        auth: {
+          user: smtpUser,
+          pass: smtpPass,
+        },
+      });
+
+      const fromHeader =
+        process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
+        `${payload.brandName} <${smtpUser}>`;
+
+      await transporter.sendMail({
+        from: fromHeader,
+        to: recipient,
+        replyTo: payload.clientEmail,
+        subject,
+        html,
+      });
+
+      return { sent: true, provider: "smtp" };
+    } catch (err) {
+      console.error("[AMELIA Email] Error enviando correo vía SMTP:", err);
+      return {
+        sent: false,
+        provider: "smtp",
+        reason: err instanceof Error ? err.message : "smtp_error",
+      };
     }
-
-    return { sent: true };
-  } catch (err) {
-    console.error("[AMELIA Email] Excepción al enviar correo:", err);
-    return {
-      sent: false,
-      reason: err instanceof Error ? err.message : "unknown_error",
-    };
   }
+
+  // 2. Fallback: Resend (ideal when using a verified custom domain)
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  if (apiKey) {
+    const fromEmail =
+      process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
+      `${payload.brandName} <onboarding@resend.dev>`;
+
+    try {
+      const resend = new Resend(apiKey);
+      const { error } = await resend.emails.send({
+        from: fromEmail,
+        to: [recipient],
+        subject,
+        html,
+      });
+
+      if (error) {
+        console.error("[AMELIA Email] Error enviando correo vía Resend:", error);
+        return { sent: false, provider: "resend", reason: error.message };
+      }
+
+      return { sent: true, provider: "resend" };
+    } catch (err) {
+      console.error("[AMELIA Email] Excepción al enviar correo vía Resend:", err);
+      return {
+        sent: false,
+        provider: "resend",
+        reason: err instanceof Error ? err.message : "unknown_error",
+      };
+    }
+  }
+
+  console.warn(
+    "[AMELIA Email] Ni SMTP_USER/SMTP_PASS ni RESEND_API_KEY están configurados. Alerta omitida para:",
+    recipient
+  );
+  return { sent: false, reason: "missing_email_provider" };
 }
 
 function escapeHtml(text: string): string {
