@@ -1,0 +1,96 @@
+export type UserRole = "admin" | "client";
+
+export type ServiceCategory = "main" | "addon";
+
+export type AppointmentStatus = "pending" | "confirmed" | "cancelled" | "completed";
+
+export type ThemePresetId =
+  | "champagne"
+  | "rose-velvet"
+  | "sage-botanical"
+  | "espresso-cream"
+  | "noir-luxe";
+
+export interface Profile {
+  id: string;
+  email: string;
+  full_name: string;
+  phone: string;
+  role: UserRole;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SiteSettings {
+  id: number;
+  brand_name: string;
+  brand_tagline: string;
+  logo_url: string;
+  theme_preset: ThemePresetId;
+  custom_primary: string | null;
+  custom_accent: string | null;
+  custom_background: string | null;
+  currency_code: string;
+  currency_locale: string;
+  notification_email: string;
+  work_start_time: string;
+  work_end_time: string;
+  slot_interval_minutes: number;
+  updated_at: string;
+}
+
+export interface Service {
+  id: string;
+  name: string;
+  description: string;
+  category: ServiceCategory;
+  duration_minutes: number;
+  price: number;
+  allow_quantity: boolean;
+  is_active: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BlockedDate {
+  id: string;
+  blocked_date: string; // YYYY-MM-DD
+  reason: string;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface AppointmentAddon {
+  id: string;
+  name: string;
+  quantity: number;
+  unit_price: number;
+  unit_duration: number;
+}
+
+export interface Appointment {
+  id: string;
+  client_id: string;
+  client_name: string;
+  client_email: string;
+  main_service_id: string | null;
+  main_service_name: string;
+  main_service_price: number;
+  main_service_duration: number;
+  addons: AppointmentAddon[];
+  appointment_date: string; // YYYY-MM-DD
+  start_time: string; // HH:MM:SS
+  end_time: string; // HH:MM:SS
+  total_duration_minutes: number;
+  total_price: number;
+  status: AppointmentStatus;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BusySlot {
+  start_time: string;
+  end_time: string;
+}

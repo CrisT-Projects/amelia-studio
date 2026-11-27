@@ -1,0 +1,894 @@
+"use client";
+
+import { useEffect, useMemo, useState, useTransition } from "react";
+import Link from "next/link";
+import {
+  Calendar,
+  Clock,
+  Sparkles,
+  CheckCircle2,
+  AlertCircle,
+  Plus,
+  Minus,
+  History,
+  LogOut,
+  Loader2,
+  Ban,
+  ShieldCheck,
+  XCircle,
+} from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
+import {
+  computeAvailableSlots,
+  formatDateSpanish,
+  formatTime12h,
+  getLocalTodayISO,
+} from "@/lib/availability";
+import { formatCurrency, formatDuration } from "@/lib/themes";
+import { BrandMark } from "@/components/BrandMark";
+import { StatusBadge } from "@/components/StatusBadge";
+import {
+  cancelOwnAppointmentAction,
+  createAppointmentAction,
+} from "@/app/reservar/actions";
+import type {
+  Appointment,
+  BlockedDate,
+  BusySlot,
+  Profile,
+  Service,
+  SiteSettings,
+} from "@/lib/types";
+
+interface ClientBookingPanelProps {
+  profile: Profile;
+  settings: SiteSettings;
+  initialServices: Service[];
+  initialBlockedDates: BlockedDate[];
+  initialAppointments: Appointment[];
+}
+
+export function ClientBookingPanel({
+  profile,
+  settings,
+  initialServices,
+  initialBlockedDates,
+  initialAppointments,
+}: ClientBookingPanelProps) {
+  const [activeTab, setActiveTab] = useState<"book" | "history">("book");
+  const [services, setServices] = useState<Service[]>(initialServices);
+  const [blockedDates, setBlockedDates] = useState<BlockedDate[]>(initialBlockedDates);
+  const [appointments, setAppointments] = useState<Appointment[]>(initialAppointments);
+
+  const mainServices = useMemo(
+    () => services.filter((s) => s.category === "main" && s.is_active),
+    [services]
+  );
+  const addonServices = useMemo(
+    () => services.filter((s) => s.category === "addon" && s.is_active),
+    [services]
+  );
+
+  const [selectedMainId, setSelectedMainId] = useState<string>(
+    mainServices[0]?.id ?? ""
+  );
+  const [addonQuantities, setAddonQuantities] = useState<Record<string, number>>({});
+  const [selectedDate, setSelectedDate] = useState<string>(getLocalTodayISO());
+  const [busySlots, setBusySlots] = useState<BusySlot[]>([]);
+  const [loadingSlots, setLoadingSlots] = useState<boolean>(false);
+  const [selectedStartTime, setSelectedStartTime] = useState<string>("");
+  const [notes, setNotes] = useState<string>("");
+
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+  const [isPending, startTransition] = useTransition();
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+
+  const selectedMain = useMemo(
+    () => mainServices.find((s) => s.id === selectedMainId) ?? null,
+    [mainServices, selectedMainId]
+  );
+
+  // Real-time subscription for dynamic catalog & blocked dates
+  useEffect(() => {
+    const supabase = createClient();
+
+    const channel = supabase
+      .channel("client-booking-live")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "services" },
+        async () => {
+          const { data } = await supabase
+            .from("services")
+            .select("*")
+            .eq("is_active", true)
+            .order("sort_order", { ascending: true })
+            .order("name", { ascending: true });
+          if (data) setServices(data as Service[]);
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "blocked_dates" },
+        async () => {
+          const { data } = await supabase
+            .from("blocked_dates")
+            .select("*")
+            .order("blocked_date", { ascending: true });
+          if (data) setBlockedDates(data as BlockedDate[]);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
+  // Load non-cancelled busy slots whenever date changes
+  useEffect(() => {
+    let active = true;
+    async function loadBusySlots() {
+      setLoadingSlots(true);
+      setSelectedStartTime("");
+      const supabase = createClient();
+      const { data, error } = await supabase.rpc("get_busy_slots", {
+        p_date: selectedDate,
+      });
+
+      if (!active) return;
+      if (!error && Array.isArray(data)) {
+        setBusySlots(data as BusySlot[]);
+      } else {
+        setBusySlots([]);
+      }
+      setLoadingSlots(false);
+    }
+
+    if (selectedDate) {
+      loadBusySlots();
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [selectedDate]);
+
+  const blockedRecord = useMemo(
+    () => blockedDates.find((b) => b.blocked_date === selectedDate) ?? null,
+    [blockedDates, selectedDate]
+  );
+
+  const selectedAddonsList = useMemo(() => {
+    return addonServices
+      .map((addon) => ({
+        service: addon,
+        quantity: addonQuantities[addon.id] ?? 0,
+      }))
+      .filter((item) => item.quantity > 0);
+  }, [addonServices, addonQuantities]);
+
+  const totalDuration = useMemo(() => {
+    const mainDur = selectedMain?.duration_minutes ?? 0;
+    const addonsDur = selectedAddonsList.reduce(
+      (sum, item) => sum + item.service.duration_minutes * item.quantity,
+      0
+    );
+    return mainDur + addonsDur;
+  }, [selectedMain, selectedAddonsList]);
+
+  const totalPrice = useMemo(() => {
+    const mainPrice = Number(selectedMain?.price ?? 0);
+    const addonsPrice = selectedAddonsList.reduce(
+      (sum, item) => sum + Number(item.service.price) * item.quantity,
+      0
+    );
+    return mainPrice + addonsPrice;
+  }, [selectedMain, selectedAddonsList]);
+
+  const availableSlots = useMemo(() => {
+    return computeAvailableSlots({
+      selectedDate,
+      totalDurationMinutes: totalDuration,
+      busySlots,
+      workStartTime: settings.work_start_time,
+      workEndTime: settings.work_end_time,
+      intervalMinutes: settings.slot_interval_minutes,
+      isBlockedDate: Boolean(blockedRecord),
+    });
+  }, [
+    selectedDate,
+    totalDuration,
+    busySlots,
+    settings.work_start_time,
+    settings.work_end_time,
+    settings.slot_interval_minutes,
+    blockedRecord,
+  ]);
+
+  const selectedSlotObj = useMemo(
+    () => availableSlots.find((slot) => slot.startTime === selectedStartTime) ?? null,
+    [availableSlots, selectedStartTime]
+  );
+
+  // Reset selected slot if duration changes and slot is no longer available
+  useEffect(() => {
+    if (
+      selectedStartTime &&
+      !availableSlots.some((slot) => slot.startTime === selectedStartTime)
+    ) {
+      setSelectedStartTime("");
+    }
+  }, [availableSlots, selectedStartTime]);
+
+  function updateAddonQuantity(service: Service, delta: number) {
+    setAddonQuantities((prev) => {
+      const current = prev[service.id] ?? 0;
+      const max = service.allow_quantity ? 10 : 1;
+      const next = Math.max(0, Math.min(max, current + delta));
+      return { ...prev, [service.id]: next };
+    });
+  }
+
+  function handleBookAppointment() {
+    if (!selectedMain || !selectedStartTime) return;
+    setFeedback(null);
+
+    startTransition(async () => {
+      const result = await createAppointmentAction({
+        mainServiceId: selectedMain.id,
+        addons: selectedAddonsList.map((item) => ({
+          id: item.service.id,
+          quantity: item.quantity,
+        })),
+        appointmentDate: selectedDate,
+        startTime: selectedStartTime,
+        notes,
+      });
+
+      if (!result.ok) {
+        setFeedback({ type: "error", message: result.error });
+        return;
+      }
+
+      setAppointments((prev) => [result.appointment, ...prev]);
+      setBusySlots((prev) => [
+        ...prev,
+        {
+          start_time: result.appointment.start_time,
+          end_time: result.appointment.end_time,
+        },
+      ]);
+      setSelectedStartTime("");
+      setAddonQuantities({});
+      setNotes("");
+      setFeedback({
+        type: "success",
+        message: `¡Tu cita quedó agendada para el ${formatDateSpanish(
+          result.appointment.appointment_date
+        )} a las ${formatTime12h(result.appointment.start_time)}!`,
+      });
+      setActiveTab("history");
+    });
+  }
+
+  async function handleCancelOwn(appointmentId: string) {
+    setCancellingId(appointmentId);
+    const res = await cancelOwnAppointmentAction(appointmentId);
+    if (res.ok) {
+      setAppointments((prev) =>
+        prev.map((a) => (a.id === appointmentId ? { ...a, status: "cancelled" } : a))
+      );
+      // Reload busy slots in case they cancelled today's selected date
+      const supabase = createClient();
+      const { data } = await supabase.rpc("get_busy_slots", {
+        p_date: selectedDate,
+      });
+      if (Array.isArray(data)) setBusySlots(data as BusySlot[]);
+    }
+    setCancellingId(null);
+  }
+
+  const upcomingBlockedDates = useMemo(() => {
+    const today = getLocalTodayISO();
+    return blockedDates.filter((b) => b.blocked_date >= today).slice(0, 5);
+  }, [blockedDates]);
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      {/* Header */}
+      <header className="sticky top-0 z-30 border-b border-border/80 bg-bg/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+          <BrandMark settings={settings} size="sm" />
+
+          <div className="flex items-center gap-3">
+            {profile.role === "admin" && (
+              <Link
+                href="/admin"
+                className="inline-flex items-center gap-1.5 rounded-full border border-accent/50 bg-accent/10 px-3.5 py-1.5 text-xs font-medium text-fg hover:bg-accent/20 transition"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+                Panel Admin
+              </Link>
+            )}
+            <div className="hidden text-right sm:block">
+              <p className="text-sm font-medium text-fg leading-tight">
+                {profile.full_name || "Clienta"}
+              </p>
+              <p className="text-xs text-muted-fg">{profile.email}</p>
+            </div>
+            <form action="/auth/signout" method="post">
+              <button
+                type="submit"
+                title="Cerrar sesión"
+                className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3.5 py-2 text-xs font-medium text-fg hover:bg-surface-muted transition cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Salir</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
+        {/* Welcome + Navigation Tabs */}
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-accent">
+              Panel de Reservas
+            </p>
+            <h1 className="mt-1 font-display text-3xl font-semibold text-fg sm:text-4xl">
+              Hola, {profile.full_name?.split(" ")[0] || "bienvenida"}
+            </h1>
+          </div>
+
+          <div className="inline-flex rounded-full border border-border bg-surface p-1 shadow-xs self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setActiveTab("book")}
+              className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium transition cursor-pointer ${
+                activeTab === "book"
+                  ? "bg-primary text-primary-fg shadow-xs"
+                  : "text-muted-fg hover:text-fg"
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Nueva reserva
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("history")}
+              className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium transition cursor-pointer ${
+                activeTab === "history"
+                  ? "bg-primary text-primary-fg shadow-xs"
+                  : "text-muted-fg hover:text-fg"
+              }`}
+            >
+              <History className="h-3.5 w-3.5" />
+              Mis citas ({appointments.length})
+            </button>
+          </div>
+        </div>
+
+        {/* Feedback banner */}
+        {feedback && (
+          <div
+            className={`mt-6 flex items-start gap-3 rounded-2xl border p-4 text-sm ${
+              feedback.type === "success"
+                ? "border-emerald-300 bg-emerald-50 text-emerald-950"
+                : "border-rose-300 bg-rose-50 text-rose-950"
+            }`}
+          >
+            {feedback.type === "success" ? (
+              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+            ) : (
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-700" />
+            )}
+            <div className="flex-1">{feedback.message}</div>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="text-xs underline opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              Cerrar
+            </button>
+          </div>
+        )}
+
+        {activeTab === "book" ? (
+          <div className="mt-8 grid gap-8 lg:grid-cols-12">
+            {/* Left column: Services, Addons, Date & Slots */}
+            <div className="space-y-8 lg:col-span-8">
+              {/* Step 1: Main Service */}
+              <section className="rounded-3xl border border-border bg-surface p-6 shadow-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
+                      Paso 1
+                    </span>
+                    <h2 className="font-display text-2xl font-semibold text-fg">
+                      Elige tu servicio principal
+                    </h2>
+                  </div>
+                </div>
+
+                {mainServices.length === 0 ? (
+                  <p className="mt-4 text-sm text-muted-fg">
+                    Aún no hay servicios activos en el catálogo.
+                  </p>
+                ) : (
+                  <div className="mt-5 grid gap-3 sm:grid-cols-2">
+                    {mainServices.map((service) => {
+                      const isSelected = service.id === selectedMainId;
+                      return (
+                        <button
+                          key={service.id}
+                          type="button"
+                          onClick={() => setSelectedMainId(service.id)}
+                          className={`group text-left rounded-2xl border p-4 transition cursor-pointer ${
+                            isSelected
+                              ? "border-primary bg-surface-muted/70 ring-2 ring-primary/15"
+                              : "border-border bg-bg/30 hover:border-accent/60 hover:bg-surface-muted/40"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="font-semibold text-sm text-fg">
+                              {service.name}
+                            </p>
+                            <span className="shrink-0 rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-medium text-muted-fg border border-border">
+                              {formatDuration(service.duration_minutes)}
+                            </span>
+                          </div>
+                          {service.description && (
+                            <p className="mt-1.5 text-xs text-muted-fg line-clamp-2">
+                              {service.description}
+                            </p>
+                          )}
+                          <p className="mt-3 text-base font-semibold text-fg">
+                            {formatCurrency(
+                              Number(service.price),
+                              settings.currency_code,
+                              settings.currency_locale
+                            )}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* Step 2: Add-ons */}
+              {addonServices.length > 0 && (
+                <section className="rounded-3xl border border-border bg-surface p-6 shadow-xs">
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
+                    Paso 2 · Opcional
+                  </span>
+                  <h2 className="font-display text-2xl font-semibold text-fg">
+                    Diseños extra y adicionales
+                  </h2>
+                  <p className="mt-1 text-xs text-muted-fg">
+                    El tiempo y precio se suman automáticamente al cálculo de
+                    disponibilidad.
+                  </p>
+
+                  <div className="mt-4 divide-y divide-border/70">
+                    {addonServices.map((addon) => {
+                      const qty = addonQuantities[addon.id] ?? 0;
+                      return (
+                        <div
+                          key={addon.id}
+                          className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-1 last:pb-0"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium text-fg">
+                              {addon.name}
+                            </p>
+                            <p className="text-xs text-muted-fg">
+                              +{formatDuration(addon.duration_minutes)} ·{" "}
+                              {formatCurrency(
+                                Number(addon.price),
+                                settings.currency_code,
+                                settings.currency_locale
+                              )}
+                              {addon.allow_quantity ? " por unidad" : ""}
+                            </p>
+                          </div>
+
+                          {addon.allow_quantity ? (
+                            <div className="inline-flex items-center gap-2 rounded-full border border-border bg-bg/60 p-1">
+                              <button
+                                type="button"
+                                onClick={() => updateAddonQuantity(addon, -1)}
+                                disabled={qty === 0}
+                                aria-label={`Quitar ${addon.name}`}
+                                className="flex h-7 w-7 items-center justify-center rounded-full bg-surface text-fg border border-border hover:bg-surface-muted disabled:opacity-40 cursor-pointer"
+                              >
+                                <Minus className="h-3.5 w-3.5" />
+                              </button>
+                              <span className="w-6 text-center text-sm font-semibold text-fg">
+                                {qty}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateAddonQuantity(addon, 1)}
+                                aria-label={`Agregar ${addon.name}`}
+                                className="flex h-7 w-7 items-center justify-center rounded-full bg-primary text-primary-fg hover:opacity-90 cursor-pointer"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateAddonQuantity(addon, qty > 0 ? -1 : 1)
+                              }
+                              className={`rounded-full px-4 py-1.5 text-xs font-medium transition cursor-pointer ${
+                                qty > 0
+                                  ? "bg-primary text-primary-fg"
+                                  : "border border-border bg-bg/60 text-fg hover:bg-surface-muted"
+                              }`}
+                            >
+                              {qty > 0 ? "Agregado ✓" : "+ Agregar"}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* Step 3: Date & Available Time Slots */}
+              <section className="rounded-3xl border border-border bg-surface p-6 shadow-xs">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+                  <div>
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
+                      Paso 3
+                    </span>
+                    <h2 className="font-display text-2xl font-semibold text-fg">
+                      Fecha y horario disponible
+                    </h2>
+                    <p className="mt-1 text-xs text-muted-fg">
+                      Horario laboral:{" "}
+                      {formatTime12h(settings.work_start_time)} a{" "}
+                      {formatTime12h(settings.work_end_time)} · Intervalos cada{" "}
+                      {settings.slot_interval_minutes} min
+                    </p>
+                  </div>
+
+                  <div className="w-full sm:w-56">
+                    <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
+                      Seleccionar fecha
+                    </label>
+                    <div className="relative">
+                      <Calendar className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-fg" />
+                      <input
+                        type="date"
+                        min={getLocalTodayISO()}
+                        value={selectedDate}
+                        onChange={(e) => setSelectedDate(e.target.value)}
+                        className="w-full rounded-xl border border-border bg-bg/50 py-2.5 pl-9 pr-3 text-sm font-medium text-fg focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {upcomingBlockedDates.length > 0 && (
+                  <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-muted-fg">
+                    <span className="font-medium">Próximos días sin servicio:</span>
+                    {upcomingBlockedDates.map((b) => (
+                      <span
+                        key={b.id}
+                        className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-muted px-2.5 py-0.5 text-[11px]"
+                      >
+                        <Ban className="h-3 w-3 text-accent" />
+                        {b.blocked_date} ({b.reason})
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mt-6">
+                  {blockedRecord ? (
+                    <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+                      <Ban className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+                      <div>
+                        <p className="font-semibold">
+                          Sin servicio el {formatDateSpanish(selectedDate)}
+                        </p>
+                        <p className="mt-0.5 text-xs opacity-90">
+                          Motivo: {blockedRecord.reason}. Por favor selecciona
+                          otra fecha en el calendario.
+                        </p>
+                      </div>
+                    </div>
+                  ) : loadingSlots ? (
+                    <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-fg">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Consultando bloques libres...
+                    </div>
+                  ) : !selectedMain ? (
+                    <p className="py-6 text-center text-sm text-muted-fg">
+                      Primero selecciona un servicio principal para calcular los
+                      horarios disponibles.
+                    </p>
+                  ) : availableSlots.length === 0 ? (
+                    <div className="rounded-2xl border border-border bg-bg/50 p-6 text-center text-sm text-muted-fg">
+                      No hay bloques libres de{" "}
+                      <strong>{formatDuration(totalDuration)}</strong> para el{" "}
+                      <span className="capitalize">
+                        {formatDateSpanish(selectedDate)}
+                      </span>
+                      . Prueba elegir otro día.
+                    </div>
+                  ) : (
+                    <div>
+                      <p className="mb-3 text-xs text-muted-fg capitalize">
+                        Bloques libres para {formatDateSpanish(selectedDate)} (
+                        {availableSlots.length} opciones):
+                      </p>
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
+                        {availableSlots.map((slot) => {
+                          const isChosen = slot.startTime === selectedStartTime;
+                          return (
+                            <button
+                              key={slot.startTime}
+                              type="button"
+                              onClick={() => setSelectedStartTime(slot.startTime)}
+                              className={`flex flex-col items-center justify-center rounded-xl border px-3 py-2.5 text-center transition cursor-pointer ${
+                                isChosen
+                                  ? "border-primary bg-primary text-primary-fg shadow-sm"
+                                  : "border-border bg-bg/40 text-fg hover:border-accent hover:bg-surface-muted"
+                              }`}
+                            >
+                              <span className="text-sm font-semibold">
+                                {slot.startLabel}
+                              </span>
+                              <span
+                                className={`text-[10px] ${
+                                  isChosen ? "opacity-80" : "text-muted-fg"
+                                }`}
+                              >
+                                hasta {slot.endLabel}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+            </div>
+
+            {/* Right Column: Sticky Booking Summary */}
+            <aside className="lg:col-span-4">
+              <div className="sticky top-24 rounded-3xl border border-border bg-surface p-6 shadow-md space-y-5">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
+                    Resumen de tu cita
+                  </p>
+                  <h3 className="mt-1 font-display text-2xl font-semibold text-fg">
+                    Confirmación en 1 clic
+                  </h3>
+                </div>
+
+                <div className="space-y-3 border-y border-border/70 py-4 text-sm">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-fg">Servicio</span>
+                    <span className="font-medium text-right text-fg">
+                      {selectedMain?.name ?? "Sin seleccionar"}
+                    </span>
+                  </div>
+
+                  {selectedAddonsList.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      <span className="text-xs text-muted-fg">Adicionales:</span>
+                      {selectedAddonsList.map(({ service, quantity }) => (
+                        <div
+                          key={service.id}
+                          className="flex justify-between gap-2 text-xs"
+                        >
+                          <span className="text-fg">
+                            {service.name}
+                            {quantity > 1 ? ` × ${quantity}` : ""}
+                          </span>
+                          <span className="text-muted-fg">
+                            {formatCurrency(
+                              Number(service.price) * quantity,
+                              settings.currency_code,
+                              settings.currency_locale
+                            )}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex justify-between gap-2 pt-1">
+                    <span className="text-muted-fg">Fecha</span>
+                    <span className="font-medium capitalize text-right text-fg">
+                      {selectedDate}
+                    </span>
+                  </div>
+
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-fg">Horario</span>
+                    <span className="font-medium text-right text-fg">
+                      {selectedSlotObj
+                        ? `${selectedSlotObj.startLabel} – ${selectedSlotObj.endLabel}`
+                        : "Elige un bloque"}
+                    </span>
+                  </div>
+
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-fg">Duración total</span>
+                    <span className="inline-flex items-center gap-1 font-medium text-fg">
+                      <Clock className="h-3.5 w-3.5 text-accent" />
+                      {formatDuration(totalDuration)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-baseline justify-between">
+                  <span className="text-sm font-medium text-muted-fg">
+                    Total estimado
+                  </span>
+                  <span className="font-display text-3xl font-semibold text-fg">
+                    {formatCurrency(
+                      totalPrice,
+                      settings.currency_code,
+                      settings.currency_locale
+                    )}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-muted-fg">
+                    Notas o preferencias (opcional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Ej. Prefiero tonos beige, uñas almendradas..."
+                    className="w-full rounded-xl border border-border bg-bg/50 p-3 text-xs text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!selectedMain || !selectedStartTime || isPending}
+                  onClick={handleBookAppointment}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-5 py-3.5 text-sm font-medium text-primary-fg shadow-sm transition hover:opacity-90 disabled:opacity-45 cursor-pointer"
+                >
+                  {isPending ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Reservando...
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-4 w-4" />
+                      Reservar este horario
+                    </>
+                  )}
+                </button>
+              </div>
+            </aside>
+          </div>
+        ) : (
+          /* Personal Appointment History */
+          <section className="mt-8 space-y-4">
+            {appointments.length === 0 ? (
+              <div className="rounded-3xl border border-border bg-surface p-12 text-center">
+                <Calendar className="mx-auto h-10 w-10 text-muted-fg/60" />
+                <h2 className="mt-4 font-display text-2xl font-semibold text-fg">
+                  Aún no tienes citas agendadas
+                </h2>
+                <p className="mt-1 text-sm text-muted-fg">
+                  Explora nuestros servicios y reserva tu primer espacio en un
+                  clic.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("book")}
+                  className="mt-5 rounded-full bg-primary px-6 py-2.5 text-sm font-medium text-primary-fg hover:opacity-90 transition cursor-pointer"
+                >
+                  Agendar mi primera cita
+                </button>
+              </div>
+            ) : (
+              <div className="grid gap-4">
+                {appointments.map((appt) => {
+                  const canCancel =
+                    (appt.status === "pending" || appt.status === "confirmed") &&
+                    appt.appointment_date >= getLocalTodayISO();
+                  return (
+                    <div
+                      key={appt.id}
+                      className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-surface p-5 shadow-xs sm:flex-row sm:items-center"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <StatusBadge status={appt.status} />
+                          <span className="text-xs font-medium capitalize text-muted-fg">
+                            {formatDateSpanish(appt.appointment_date)}
+                          </span>
+                          <span className="text-xs font-semibold text-fg">
+                            {formatTime12h(appt.start_time)} –{" "}
+                            {formatTime12h(appt.end_time)}
+                          </span>
+                        </div>
+
+                        <h3 className="text-base font-semibold text-fg">
+                          {appt.main_service_name}
+                        </h3>
+
+                        {Array.isArray(appt.addons) && appt.addons.length > 0 && (
+                          <p className="text-xs text-muted-fg">
+                            Adicionales:{" "}
+                            {appt.addons
+                              .map((a) =>
+                                a.quantity > 1
+                                  ? `${a.name} × ${a.quantity}`
+                                  : a.name
+                              )
+                              .join(", ")}
+                          </p>
+                        )}
+
+                        {appt.notes && (
+                          <p className="text-xs italic text-muted-fg">
+                            “{appt.notes}”
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-4 sm:flex-col sm:items-end">
+                        <div className="text-right">
+                          <p className="text-lg font-semibold text-fg">
+                            {formatCurrency(
+                              Number(appt.total_price),
+                              settings.currency_code,
+                              settings.currency_locale
+                            )}
+                          </p>
+                          <p className="text-xs text-muted-fg">
+                            {formatDuration(appt.total_duration_minutes)}
+                          </p>
+                        </div>
+
+                        {canCancel && (
+                          <button
+                            type="button"
+                            disabled={cancellingId === appt.id}
+                            onClick={() => handleCancelOwn(appt.id)}
+                            className="inline-flex items-center gap-1 rounded-full border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-800 hover:bg-rose-100 transition disabled:opacity-50 cursor-pointer"
+                          >
+                            {cancellingId === appt.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <XCircle className="h-3.5 w-3.5" />
+                            )}
+                            Cancelar
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}

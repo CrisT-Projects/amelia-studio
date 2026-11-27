@@ -1,0 +1,196 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { createClient } from "@/lib/supabase/server";
+import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
+import { minutesToTime, timeToMinutes } from "@/lib/availability";
+import { sendNewAppointmentNotification } from "@/lib/email";
+import type { Appointment, AppointmentAddon, Service } from "@/lib/types";
+
+export interface CreateAppointmentInput {
+  mainServiceId: string;
+  addons: { id: string; quantity: number }[];
+  appointmentDate: string; // YYYY-MM-DD
+  startTime: string; // HH:MM or HH:MM:SS
+  notes?: string;
+}
+
+export async function createAppointmentAction(
+  input: CreateAppointmentInput
+): Promise<
+  | { ok: true; appointment: Appointment; emailSent: boolean }
+  | { ok: false; error: string }
+> {
+  try {
+    const [{ user, profile }, settings] = await Promise.all([
+      getCurrentUserAndProfile(),
+      getSiteSettings(),
+    ]);
+
+    if (!user || !profile) {
+      return { ok: false, error: "Tu sesión expiró. Por favor inicia sesión de nuevo." };
+    }
+
+    const supabase = await createClient();
+
+    // Verify requested services directly against DB so pricing and duration are authoritative
+    const requestedIds = [
+      input.mainServiceId,
+      ...input.addons.filter((a) => a.quantity > 0).map((a) => a.id),
+    ];
+
+    const { data: servicesData, error: servicesError } = await supabase
+      .from("services")
+      .select("*")
+      .in("id", requestedIds)
+      .eq("is_active", true);
+
+    if (servicesError || !servicesData) {
+      return { ok: false, error: "No pudimos validar los servicios seleccionados." };
+    }
+
+    const servicesMap = new Map<string, Service>(
+      (servicesData as Service[]).map((s) => [s.id, s])
+    );
+
+    const mainService = servicesMap.get(input.mainServiceId);
+    if (!mainService || mainService.category !== "main") {
+      return { ok: false, error: "El servicio principal seleccionado ya no está disponible." };
+    }
+
+    const resolvedAddons: AppointmentAddon[] = [];
+    let addonsDuration = 0;
+    let addonsPrice = 0;
+
+    for (const reqAddon of input.addons) {
+      if (reqAddon.quantity <= 0) continue;
+      const service = servicesMap.get(reqAddon.id);
+      if (!service || service.category !== "addon") continue;
+
+      const qty = service.allow_quantity
+        ? Math.min(20, Math.max(1, Math.floor(reqAddon.quantity)))
+        : 1;
+
+      resolvedAddons.push({
+        id: service.id,
+        name: service.name,
+        quantity: qty,
+        unit_price: Number(service.price),
+        unit_duration: service.duration_minutes,
+      });
+
+      addonsDuration += service.duration_minutes * qty;
+      addonsPrice += Number(service.price) * qty;
+    }
+
+    const totalDurationMinutes = mainService.duration_minutes + addonsDuration;
+    const totalPrice = Number(mainService.price) + addonsPrice;
+
+    const startMin = timeToMinutes(input.startTime);
+    const endMin = startMin + totalDurationMinutes;
+    const workStartMin = timeToMinutes(settings.work_start_time);
+    const workEndMin = timeToMinutes(settings.work_end_time);
+
+    if (startMin < workStartMin || endMin > workEndMin) {
+      return {
+        ok: false,
+        error: "El horario elegido excede el horario laboral del estudio.",
+      };
+    }
+
+    const normalizedStart = minutesToTime(startMin);
+    const normalizedEnd = minutesToTime(endMin);
+
+    const { data: inserted, error: insertError } = await supabase
+      .from("appointments")
+      .insert({
+        client_id: profile.id,
+        client_name: profile.full_name || profile.email,
+        client_email: profile.email,
+        main_service_id: mainService.id,
+        main_service_name: mainService.name,
+        main_service_price: Number(mainService.price),
+        main_service_duration: mainService.duration_minutes,
+        addons: resolvedAddons,
+        appointment_date: input.appointmentDate,
+        start_time: normalizedStart,
+        end_time: normalizedEnd,
+        total_duration_minutes: totalDurationMinutes,
+        total_price: totalPrice,
+        status: "pending",
+        notes: (input.notes ?? "").trim().slice(0, 500),
+      })
+      .select("*")
+      .single();
+
+    if (insertError || !inserted) {
+      return {
+        ok: false,
+        error:
+          insertError?.message ||
+          "No fue posible completar la reserva. Intenta elegir otro horario.",
+      };
+    }
+
+    // Trigger automated alert email to studio admin (default yosisgamarra@gmail.com)
+    const emailResult = await sendNewAppointmentNotification({
+      toEmail: settings.notification_email,
+      brandName: settings.brand_name,
+      clientName: profile.full_name || profile.email,
+      clientEmail: profile.email,
+      appointmentDate: input.appointmentDate,
+      startTime: normalizedStart,
+      endTime: normalizedEnd,
+      mainServiceName: mainService.name,
+      mainServicePrice: Number(mainService.price),
+      mainServiceDuration: mainService.duration_minutes,
+      addons: resolvedAddons,
+      totalDurationMinutes,
+      totalPrice,
+      currencyCode: settings.currency_code,
+      currencyLocale: settings.currency_locale,
+      notes: input.notes,
+    });
+
+    revalidatePath("/reservar");
+    revalidatePath("/admin");
+
+    return {
+      ok: true,
+      appointment: inserted as Appointment,
+      emailSent: emailResult.sent,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Ocurrió un error inesperado al agendar tu cita.",
+    };
+  }
+}
+
+export async function cancelOwnAppointmentAction(
+  appointmentId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { user } = await getCurrentUserAndProfile();
+  if (!user) {
+    return { ok: false, error: "Debes iniciar sesión." };
+  }
+
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("appointments")
+    .update({ status: "cancelled" })
+    .eq("id", appointmentId)
+    .eq("client_id", user.id);
+
+  if (error) {
+    return { ok: false, error: error.message };
+  }
+
+  revalidatePath("/reservar");
+  revalidatePath("/admin");
+  return { ok: true };
+}

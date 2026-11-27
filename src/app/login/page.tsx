@@ -1,0 +1,55 @@
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { ArrowLeft } from "lucide-react";
+import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
+import { BrandMark } from "@/components/BrandMark";
+import { AuthForm } from "@/components/AuthForm";
+
+export const dynamic = "force-dynamic";
+
+export default async function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ mode?: string; error?: string }>;
+}) {
+  const [{ profile }, settings, params] = await Promise.all([
+    getCurrentUserAndProfile(),
+    getSiteSettings(),
+    searchParams,
+  ]);
+
+  if (profile) {
+    redirect(profile.role === "admin" ? "/admin" : "/reservar");
+  }
+
+  const initialMode =
+    params.mode === "signup"
+      ? "signup"
+      : params.mode === "magic"
+      ? "magic"
+      : "signin";
+
+  return (
+    <div className="min-h-screen flex flex-col items-center justify-center px-4 py-10">
+      <div className="w-full max-w-md space-y-6">
+        <div className="flex items-center justify-between">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-fg hover:text-fg transition"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Volver al inicio
+          </Link>
+        </div>
+
+        <div className="rounded-3xl border border-border bg-surface p-7 shadow-xl sm:p-8">
+          <div className="mb-7 flex flex-col items-center text-center">
+            <BrandMark settings={settings} size="md" showTagline={true} />
+          </div>
+
+          <AuthForm initialMode={initialMode} initialError={params.error} />
+        </div>
+      </div>
+    </div>
+  );
+}
