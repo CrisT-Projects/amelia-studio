@@ -42,8 +42,9 @@ export default async function LoginPage({
           </Link>
         </div>
 
-        <div className="rounded-3xl border border-border bg-surface p-7 shadow-xl sm:p-8">
-          <div className="mb-7 flex flex-col items-center text-center">
+        <div className="relative overflow-hidden rounded-3xl border border-accent/35 bg-surface p-7 shadow-xl sm:p-8">
+          <div className="absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r from-primary via-accent to-accent/60" />
+          <div className="mb-7 flex flex-col items-center text-center pt-1">
             <BrandMark settings={settings} size="md" showTagline={true} />
           </div>
 

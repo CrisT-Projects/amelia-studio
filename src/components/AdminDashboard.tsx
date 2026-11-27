@@ -418,8 +418,9 @@ export function AdminDashboard({
 
   return (
     <div className="min-h-screen flex flex-col">
+      <div className="h-1.5 w-full bg-gradient-to-r from-primary via-accent to-accent/70" />
       {/* Top Navbar */}
-      <header className="sticky top-0 z-30 border-b border-border/80 bg-bg/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-accent/20 bg-bg/92 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
           <BrandMark
             settings={{
@@ -467,7 +468,7 @@ export function AdminDashboard({
             </p>
           </div>
 
-          <nav className="flex flex-wrap gap-1.5 rounded-2xl border border-border bg-surface p-1.5 shadow-xs">
+          <nav className="flex flex-wrap gap-1.5 rounded-2xl border border-accent/25 bg-surface p-1.5 shadow-xs">
             {[
               { id: "agenda", label: "Agenda", icon: Calendar },
               { id: "services", label: "Servicios", icon: Scissors },
@@ -480,8 +481,8 @@ export function AdminDashboard({
                 onClick={() => setActiveTab(id as AdminTab)}
                 className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-medium transition cursor-pointer ${
                   activeTab === id
-                    ? "bg-primary text-primary-fg shadow-xs"
-                    : "text-muted-fg hover:text-fg hover:bg-surface-muted/60"
+                    ? "bg-accent text-accent-fg shadow-xs"
+                    : "text-muted-fg hover:text-fg hover:bg-accent/10"
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -593,8 +594,8 @@ export function AdminDashboard({
                   {agendaStats.confirmed}
                 </p>
               </div>
-              <div className="rounded-2xl border border-border bg-surface p-4">
-                <p className="text-xs text-muted-fg">Estimado activo</p>
+              <div className="rounded-2xl border border-accent/35 bg-accent/10 p-4">
+                <p className="text-xs font-medium text-accent">Estimado activo</p>
                 <p className="mt-1 font-display text-2xl font-semibold text-fg">
                   {formatCurrency(
                     agendaStats.revenue,

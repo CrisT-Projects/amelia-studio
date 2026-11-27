@@ -299,8 +299,9 @@ export function ClientBookingPanel({
 
   return (
     <div className="min-h-screen flex flex-col">
+      <div className="h-1.5 w-full bg-gradient-to-r from-primary via-accent to-accent/70" />
       {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-border/80 bg-bg/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-accent/20 bg-bg/92 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
           <BrandMark settings={settings} size="sm" />
 
@@ -431,7 +432,7 @@ export function ClientBookingPanel({
                           onClick={() => setSelectedMainId(service.id)}
                           className={`group text-left rounded-2xl border p-4 transition cursor-pointer ${
                             isSelected
-                              ? "border-primary bg-surface-muted/70 ring-2 ring-primary/15"
+                              ? "border-accent bg-accent/10 ring-2 ring-accent/25 shadow-xs"
                               : "border-border bg-bg/30 hover:border-accent/60 hover:bg-surface-muted/40"
                           }`}
                         >
@@ -439,7 +440,7 @@ export function ClientBookingPanel({
                             <p className="font-semibold text-sm text-fg">
                               {service.name}
                             </p>
-                            <span className="shrink-0 rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-medium text-muted-fg border border-border">
+                            <span className="shrink-0 rounded-full bg-accent/12 px-2.5 py-0.5 text-[11px] font-semibold text-accent border border-accent/25">
                               {formatDuration(service.duration_minutes)}
                             </span>
                           </div>
@@ -448,7 +449,7 @@ export function ClientBookingPanel({
                               {service.description}
                             </p>
                           )}
-                          <p className="mt-3 text-base font-semibold text-fg">
+                          <p className="mt-3 font-display text-xl font-semibold text-fg">
                             {formatCurrency(
                               Number(service.price),
                               settings.currency_code,
@@ -669,8 +670,9 @@ export function ClientBookingPanel({
 
             {/* Right Column: Sticky Booking Summary */}
             <aside className="lg:col-span-4">
-              <div className="sticky top-24 rounded-3xl border border-border bg-surface p-6 shadow-md space-y-5">
-                <div>
+              <div className="sticky top-24 relative overflow-hidden rounded-3xl border border-accent/35 bg-surface p-6 shadow-md space-y-5">
+                <div className="absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r from-primary via-accent to-accent/60" />
+                <div className="pt-1">
                   <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
                     Resumen de tu cita
                   </p>
@@ -740,7 +742,7 @@ export function ClientBookingPanel({
                   <span className="text-sm font-medium text-muted-fg">
                     Total estimado
                   </span>
-                  <span className="font-display text-3xl font-semibold text-fg">
+                  <span className="font-display text-3xl font-semibold text-accent">
                     {formatCurrency(
                       totalPrice,
                       settings.currency_code,
@@ -766,7 +768,7 @@ export function ClientBookingPanel({
                   type="button"
                   disabled={!selectedMain || !selectedStartTime || isPending}
                   onClick={handleBookAppointment}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-5 py-3.5 text-sm font-medium text-primary-fg shadow-sm transition hover:opacity-90 disabled:opacity-45 cursor-pointer"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-5 py-3.5 text-sm font-semibold text-accent-fg shadow-md shadow-accent/20 transition hover:opacity-92 disabled:opacity-45 cursor-pointer"
                 >
                   {isPending ? (
                     <>

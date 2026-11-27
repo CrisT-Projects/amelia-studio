@@ -1,15 +1,16 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #F5EFE7;
-  --surface: #FFFFFF;
-  --surface-muted: #ECE3D7;
-  --fg: #171412;
-  --muted-fg: #6C6056;
-  --primary: #171412;
-  --primary-fg: #FAF6F0;
-  --accent: #B0895E;
-  --border: #DFD3C3;
+  --bg: #F6EFE7;
+  --surface: #FFFDFB;
+  --surface-muted: #EFE3D5;
+  --fg: #1B1410;
+  --muted-fg: #6F5B4C;
+  --primary: #1C1410;
+  --primary-fg: #FCF7F1;
+  --accent: #A86434;
+  --accent-fg: #FFFBF7;
+  --border: #DECBB6;
 }
 
 @theme inline {
@@ -21,6 +22,7 @@
   --color-primary: var(--primary);
   --color-primary-fg: var(--primary-fg);
   --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
   --color-border: var(--border);
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-serif: "Cormorant Garamond", Georgia, "Times New Roman", serif;

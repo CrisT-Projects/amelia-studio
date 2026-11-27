@@ -20,19 +20,19 @@ export interface ThemePalette {
 export const THEME_PRESETS: Record<ThemePresetId, ThemePalette> = {
   champagne: {
     id: "champagne",
-    name: "Champagne & Ink (AMELIA)",
-    description: "Beige cálido arena y tinta negra editorial, inspirado en el logo AMELIA.",
+    name: "Champagne & Caramelo (AMELIA)",
+    description: "Beige arena cálido con contrastes en caramelo tostado y tinta espresso, inspirado en el logo AMELIA.",
     isDark: false,
-    bg: "#F5EFE7",
-    surface: "#FFFFFF",
-    surfaceMuted: "#ECE3D7",
-    fg: "#171412",
-    mutedFg: "#6C6056",
-    primary: "#171412",
-    primaryFg: "#FAF6F0",
-    accent: "#B0895E",
-    border: "#DFD3C3",
-    swatches: ["#F5EFE7", "#171412", "#B0895E"],
+    bg: "#F6EFE7",
+    surface: "#FFFDFB",
+    surfaceMuted: "#EFE3D5",
+    fg: "#1B1410",
+    mutedFg: "#6F5B4C",
+    primary: "#1C1410",
+    primaryFg: "#FCF7F1",
+    accent: "#A86434",
+    border: "#DECBB6",
+    swatches: ["#F6EFE7", "#A86434", "#1C1410"],
   },
   "rose-velvet": {
     id: "rose-velvet",
@@ -152,6 +152,7 @@ export function resolveThemeVariables(
   const primaryFg = isHexColor(settings?.custom_primary)
     ? getContrastColor(primary)
     : base.primaryFg;
+  const accentFg = getContrastColor(accent);
 
   return {
     "--bg": bg,
@@ -162,6 +163,7 @@ export function resolveThemeVariables(
     "--primary": primary,
     "--primary-fg": primaryFg,
     "--accent": accent,
+    "--accent-fg": accentFg,
     "--border": base.border,
   };
 }

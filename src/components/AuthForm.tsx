@@ -211,7 +211,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
       </div>
 
       {/* Mode Tabs */}
-      <div className="grid grid-cols-3 rounded-xl bg-surface-muted p-1 text-xs font-medium">
+      <div className="grid grid-cols-3 rounded-xl border border-accent/20 bg-surface-muted p-1 text-xs font-medium">
         <button
           type="button"
           onClick={() => {
@@ -221,7 +221,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
           }}
           className={`rounded-lg py-2 transition cursor-pointer ${
             tab === "signin"
-              ? "bg-surface text-fg shadow-xs"
+              ? "bg-accent text-accent-fg shadow-xs"
               : "text-muted-fg hover:text-fg"
           }`}
         >
@@ -236,7 +236,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
           }}
           className={`rounded-lg py-2 transition cursor-pointer ${
             tab === "signup"
-              ? "bg-surface text-fg shadow-xs"
+              ? "bg-accent text-accent-fg shadow-xs"
               : "text-muted-fg hover:text-fg"
           }`}
         >
@@ -251,7 +251,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
           }}
           className={`rounded-lg py-2 transition cursor-pointer ${
             tab === "magic"
-              ? "bg-surface text-fg shadow-xs"
+              ? "bg-accent text-accent-fg shadow-xs"
               : "text-muted-fg hover:text-fg"
           }`}
         >
