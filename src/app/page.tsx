@@ -263,8 +263,19 @@ export default async function HomePage() {
       </main>
 
       <footer className="border-t border-accent/20 bg-primary py-7 text-center text-xs text-primary-fg/80">
-        <span className="text-accent font-semibold">✦</span> ©{" "}
-        {new Date().getFullYear()} {settings.brand_name} · {settings.brand_tagline}
+        <div className="mx-auto flex max-w-6xl flex-col items-center justify-center gap-2 px-4 sm:flex-row sm:gap-4">
+          <span>
+            <span className="text-accent font-semibold">✦</span> ©{" "}
+            {new Date().getFullYear()} {settings.brand_name} · {settings.brand_tagline}
+          </span>
+          <span className="hidden sm:inline opacity-40">·</span>
+          <Link
+            href="/privacidad"
+            className="underline underline-offset-4 hover:text-accent transition"
+          >
+            Política de privacidad
+          </Link>
+        </div>
       </footer>
     </div>
   );
