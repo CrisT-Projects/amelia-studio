@@ -3,7 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
-import { sendClientBookingConfirmedEmail } from "@/lib/email";
+import {
+  sendAdminBookingCancelledEmail,
+  sendClientBookingCancelledEmail,
+  sendClientBookingConfirmedEmail,
+} from "@/lib/email";
 import type {
   Appointment,
   AppointmentAddon,
@@ -84,10 +88,13 @@ export async function updateAppointmentStatusAction(
 
     const updated = data as Appointment;
 
-    // Notify client by email when admin confirms the appointment
-    if (status === "confirmed" && existing?.status !== "confirmed") {
+    // Notify client (and admin on cancellation) when status changes
+    if (
+      (status === "confirmed" && existing?.status !== "confirmed") ||
+      (status === "cancelled" && existing?.status !== "cancelled")
+    ) {
       const settings = await getSiteSettings();
-      await sendClientBookingConfirmedEmail({
+      const baseDetails = {
         brandName: settings.brand_name,
         clientName: updated.client_name,
         clientEmail: updated.client_email,
@@ -106,7 +113,21 @@ export async function updateAppointmentStatusAction(
         currencyLocale: settings.currency_locale,
         notes: updated.notes,
         studioReplyTo: settings.notification_email,
-      });
+      };
+
+      if (status === "confirmed") {
+        await sendClientBookingConfirmedEmail(baseDetails);
+      } else if (status === "cancelled") {
+        const cancelPayload = {
+          ...baseDetails,
+          toEmail: settings.notification_email,
+          cancelledBy: "admin" as const,
+        };
+        await Promise.all([
+          sendClientBookingCancelledEmail(cancelPayload),
+          sendAdminBookingCancelledEmail(cancelPayload),
+        ]);
+      }
     }
 
     revalidatePath("/admin");

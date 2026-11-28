@@ -30,6 +30,12 @@ export interface ClientNotificationEmailPayload extends AppointmentEmailDetails 
   studioReplyTo?: string;
 }
 
+export interface CancellationEmailPayload extends AppointmentEmailDetails {
+  toEmail?: string;
+  studioReplyTo?: string;
+  cancelledBy: "client" | "admin";
+}
+
 function getBaseSiteUrl(): string {
   return (
     process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
@@ -46,9 +52,14 @@ function escapeHtml(text: string): string {
     .replaceAll("'", "&#039;");
 }
 
-function renderSummaryRows(payload: AppointmentEmailDetails, includeClientRow: boolean): string {
+function renderSummaryRows(
+  payload: AppointmentEmailDetails,
+  includeClientRow: boolean
+): string {
   const dateLabel = formatDateSpanish(payload.appointmentDate);
-  const timeRange = `${formatTime12h(payload.startTime)} – ${formatTime12h(payload.endTime)}`;
+  const timeRange = `${formatTime12h(payload.startTime)} – ${formatTime12h(
+    payload.endTime
+  )}`;
   const totalFormatted = formatCurrency(
     payload.totalPrice,
     payload.currencyCode,
@@ -61,9 +72,11 @@ function renderSummaryRows(payload: AppointmentEmailDetails, includeClientRow: b
       ? payload.addons
           .map(
             (addon) =>
-              `<li style="margin:4px 0;color:#4a433d;">${escapeHtml(addon.name)}${
-                addon.quantity > 1 ? ` × ${addon.quantity}` : ""
-              } (${formatDuration(addon.unit_duration * addon.quantity)} · ${formatCurrency(
+              `<li style="margin:4px 0;color:#4a433d;">${escapeHtml(
+                addon.name
+              )}${addon.quantity > 1 ? ` × ${addon.quantity}` : ""} (${formatDuration(
+                addon.unit_duration * addon.quantity
+              )} · ${formatCurrency(
                 addon.unit_price * addon.quantity,
                 payload.currencyCode,
                 payload.currencyLocale
@@ -123,10 +136,25 @@ function renderSummaryRows(payload: AppointmentEmailDetails, includeClientRow: b
       payload.notes?.trim()
         ? `<div style="background:#f9f4ee;border:1px solid #decbb6;border-radius:10px;padding:12px 14px;margin-bottom:20px;">
             <p style="margin:0 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#a86434;">Notas</p>
-            <p style="margin:0;font-size:14px;color:#1b1410;">${escapeHtml(payload.notes.trim())}</p>
+            <p style="margin:0;font-size:14px;color:#1b1410;">${escapeHtml(
+              payload.notes.trim()
+            )}</p>
           </div>`
         : ""
     }
+  `;
+}
+
+function renderActionButton(href: string, label: string): string {
+  return `
+    <div style="margin-top:26px;text-align:center;">
+      <a
+        href="${escapeHtml(href)}"
+        style="display:inline-block;background:#a86434;color:#fffbf7;text-decoration:none;font-weight:600;font-size:14px;padding:13px 26px;border-radius:999px;"
+      >
+        ${escapeHtml(label)} &rarr;
+      </a>
+    </div>
   `;
 }
 
@@ -249,21 +277,7 @@ export async function sendNewAppointmentNotification(
 
           ${renderSummaryRows(payload, true)}
 
-          <div style="margin-top:24px;text-align:center;">
-            <a
-              href="${escapeHtml(adminUrl)}"
-              style="display:inline-block;background:#a86434;color:#fffbf7;text-decoration:none;font-weight:600;font-size:14px;padding:12px 24px;border-radius:999px;"
-            >
-              Abrir Panel Administrativo &rarr;
-            </a>
-          </div>
-
-          <p style="margin:18px 0 0;font-size:12px;color:#857a70;text-align:center;line-height:1.5;">
-            Ingresa a tu Panel Administrativo para confirmar, completar o gestionar esta cita:<br/>
-            <a href="${escapeHtml(adminUrl)}" style="color:#a86434;text-decoration:underline;">${escapeHtml(
-              adminUrl
-            )}</a>
-          </p>
+          ${renderActionButton(adminUrl, "Abrir Panel Administrativo")}
         </div>
       </div>
     </div>
@@ -286,7 +300,7 @@ export async function sendClientBookingPendingEmail(
     return { sent: false, reason: "missing_client_email" };
   }
 
-  const bookingUrl = `${getBaseSiteUrl()}/reservar`;
+  const myAppointmentsUrl = `${getBaseSiteUrl()}/reservar?tab=history`;
   const firstName = payload.clientName.trim().split(" ")[0] || "Hola";
   const subject = `Recibimos tu solicitud de cita en ${payload.brandName} (Pendiente por confirmación)`;
 
@@ -313,21 +327,7 @@ export async function sendClientBookingPendingEmail(
 
           ${renderSummaryRows(payload, false)}
 
-          <div style="margin-top:24px;text-align:center;">
-            <a
-              href="${escapeHtml(bookingUrl)}"
-              style="display:inline-block;background:#a86434;color:#fffbf7;text-decoration:none;font-weight:600;font-size:14px;padding:12px 24px;border-radius:999px;"
-            >
-              Ver el estado de mi cita &rarr;
-            </a>
-          </div>
-
-          <p style="margin:18px 0 0;font-size:12px;color:#857a70;text-align:center;line-height:1.5;">
-            Puedes consultar tu historial o estado actualizado en cualquier momento:<br/>
-            <a href="${escapeHtml(bookingUrl)}" style="color:#a86434;text-decoration:underline;">${escapeHtml(
-              bookingUrl
-            )}</a>
-          </p>
+          ${renderActionButton(myAppointmentsUrl, "Ver detalles de mi cita")}
         </div>
       </div>
     </div>
@@ -350,7 +350,7 @@ export async function sendClientBookingConfirmedEmail(
     return { sent: false, reason: "missing_client_email" };
   }
 
-  const bookingUrl = `${getBaseSiteUrl()}/reservar`;
+  const myAppointmentsUrl = `${getBaseSiteUrl()}/reservar?tab=history`;
   const firstName = payload.clientName.trim().split(" ")[0] || "Hola";
   const subject = `¡Tu cita en ${payload.brandName} ha sido confirmada! · ${payload.appointmentDate}`;
 
@@ -377,21 +377,7 @@ export async function sendClientBookingConfirmedEmail(
 
           ${renderSummaryRows(payload, false)}
 
-          <div style="margin-top:24px;text-align:center;">
-            <a
-              href="${escapeHtml(bookingUrl)}"
-              style="display:inline-block;background:#a86434;color:#fffbf7;text-decoration:none;font-weight:600;font-size:14px;padding:12px 24px;border-radius:999px;"
-            >
-              Ver detalles de mi cita &rarr;
-            </a>
-          </div>
-
-          <p style="margin:18px 0 0;font-size:12px;color:#857a70;text-align:center;line-height:1.5;">
-            Si necesitas consultar o gestionar tu reserva, ingresa aquí:<br/>
-            <a href="${escapeHtml(bookingUrl)}" style="color:#a86434;text-decoration:underline;">${escapeHtml(
-              bookingUrl
-            )}</a>
-          </p>
+          ${renderActionButton(myAppointmentsUrl, "Ver detalles de mi cita")}
         </div>
       </div>
     </div>
@@ -400,6 +386,122 @@ export async function sendClientBookingConfirmedEmail(
   return sendEmail({
     to: payload.clientEmail.trim(),
     replyTo: payload.studioReplyTo,
+    brandName: payload.brandName,
+    subject,
+    html,
+  });
+}
+
+/** Notification sent to the client when either the client or the admin cancels the appointment. */
+export async function sendClientBookingCancelledEmail(
+  payload: CancellationEmailPayload
+) {
+  if (!payload.clientEmail?.trim()) {
+    return { sent: false, reason: "missing_client_email" };
+  }
+
+  const myAppointmentsUrl = `${getBaseSiteUrl()}/reservar?tab=history`;
+  const firstName = payload.clientName.trim().split(" ")[0] || "Hola";
+  const subject = `Cita cancelada en ${payload.brandName} · ${payload.appointmentDate}`;
+
+  const introMessage =
+    payload.cancelledBy === "client"
+      ? `Hola <strong>${escapeHtml(firstName)}</strong>, confirmamos que cancelaste tu cita en <strong>${escapeHtml(
+          payload.brandName
+        )}</strong>. Cuando gustes puedes volver a agendar un nuevo horario.`
+      : `Hola <strong>${escapeHtml(firstName)}</strong>, te informamos que tu cita en <strong>${escapeHtml(
+          payload.brandName
+        )}</strong> ha sido cancelada por el estudio. Puedes ingresar para reagendar en otro horario disponible.`;
+
+  const html = `
+    <div style="font-family:'Helvetica Neue',Arial,sans-serif;background:#f6efe7;padding:32px 16px;color:#1b1410;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #decbb6;border-radius:16px;overflow:hidden;">
+        <div style="height:6px;background:linear-gradient(90deg,#1c1410,#a86434);"></div>
+        <div style="background:#1c1410;color:#fcf7f1;padding:24px 28px;">
+          <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">Actualización de Reserva</p>
+          <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.12em;">${escapeHtml(
+            payload.brandName
+          )}</h1>
+        </div>
+        <div style="padding:28px;">
+          <div style="display:inline-block;background:#ffe4e6;border:1px solid #fda4af;color:#9f1239;font-size:12px;font-weight:600;padding:5px 12px;border-radius:999px;margin-bottom:16px;">
+            ✕ Cita cancelada
+          </div>
+
+          <p style="margin:0 0 18px;font-size:15px;color:#4a433d;line-height:1.55;">
+            ${introMessage}
+          </p>
+
+          ${renderSummaryRows(payload, false)}
+
+          ${renderActionButton(myAppointmentsUrl, "Ver detalles de mi cita")}
+        </div>
+      </div>
+    </div>
+  `;
+
+  return sendEmail({
+    to: payload.clientEmail.trim(),
+    replyTo: payload.studioReplyTo,
+    brandName: payload.brandName,
+    subject,
+    html,
+  });
+}
+
+/** Notification sent to the admin when either the client or the admin cancels an appointment. */
+export async function sendAdminBookingCancelledEmail(
+  payload: CancellationEmailPayload
+) {
+  const recipient =
+    payload.toEmail?.trim() ||
+    process.env.NOTIFICATION_TO_EMAIL?.trim() ||
+    "yosisgamarra@gmail.com";
+
+  const adminUrl = `${getBaseSiteUrl()}/admin`;
+  const subject = `Cita cancelada: ${payload.clientName} · ${payload.appointmentDate} (${formatTime12h(
+    payload.startTime
+  )})`;
+
+  const introMessage =
+    payload.cancelledBy === "client"
+      ? `<strong>${escapeHtml(
+          payload.clientName
+        )}</strong> ha cancelado su cita. El horario volvió a quedar disponible en la agenda.`
+      : `Se registró la cancelación de la cita de <strong>${escapeHtml(
+          payload.clientName
+        )}</strong> desde el Panel Administrativo. El horario volvió a quedar disponible.`;
+
+  const html = `
+    <div style="font-family:'Helvetica Neue',Arial,sans-serif;background:#f6efe7;padding:32px 16px;color:#1b1410;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #decbb6;border-radius:16px;overflow:hidden;">
+        <div style="height:6px;background:linear-gradient(90deg,#1c1410,#a86434);"></div>
+        <div style="background:#1c1410;color:#fcf7f1;padding:24px 28px;">
+          <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">Cancelación de Cita</p>
+          <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.12em;">${escapeHtml(
+            payload.brandName
+          )}</h1>
+        </div>
+        <div style="padding:28px;">
+          <div style="display:inline-block;background:#ffe4e6;border:1px solid #fda4af;color:#9f1239;font-size:12px;font-weight:600;padding:5px 12px;border-radius:999px;margin-bottom:16px;">
+            ✕ Cita cancelada (${payload.cancelledBy === "client" ? "por la clienta" : "por administración"})
+          </div>
+
+          <p style="margin:0 0 18px;font-size:15px;color:#4a433d;line-height:1.55;">
+            ${introMessage}
+          </p>
+
+          ${renderSummaryRows(payload, true)}
+
+          ${renderActionButton(adminUrl, "Abrir Panel Administrativo")}
+        </div>
+      </div>
+    </div>
+  `;
+
+  return sendEmail({
+    to: recipient,
+    replyTo: payload.clientEmail,
     brandName: payload.brandName,
     subject,
     html,

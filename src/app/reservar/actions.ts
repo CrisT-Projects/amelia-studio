@@ -5,6 +5,8 @@ import { createClient } from "@/lib/supabase/server";
 import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
 import { minutesToTime, timeToMinutes } from "@/lib/availability";
 import {
+  sendAdminBookingCancelledEmail,
+  sendClientBookingCancelledEmail,
   sendClientBookingPendingEmail,
   sendNewAppointmentNotification,
 } from "@/lib/email";
@@ -187,20 +189,64 @@ export async function createAppointmentAction(
 export async function cancelOwnAppointmentAction(
   appointmentId: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const { user } = await getCurrentUserAndProfile();
+  const [{ user }, settings] = await Promise.all([
+    getCurrentUserAndProfile(),
+    getSiteSettings(),
+  ]);
   if (!user) {
     return { ok: false, error: "Debes iniciar sesión." };
   }
 
   const supabase = await createClient();
-  const { error } = await supabase
+
+  const { data: existing } = await supabase
+    .from("appointments")
+    .select("status")
+    .eq("id", appointmentId)
+    .eq("client_id", user.id)
+    .maybeSingle();
+
+  const { data: updated, error } = await supabase
     .from("appointments")
     .update({ status: "cancelled" })
     .eq("id", appointmentId)
-    .eq("client_id", user.id);
+    .eq("client_id", user.id)
+    .select("*")
+    .single();
 
-  if (error) {
-    return { ok: false, error: error.message };
+  if (error || !updated) {
+    return { ok: false, error: error?.message || "No se pudo cancelar la cita." };
+  }
+
+  if (existing?.status !== "cancelled") {
+    const appt = updated as Appointment;
+    const cancelPayload = {
+      brandName: settings.brand_name,
+      clientName: appt.client_name,
+      clientEmail: appt.client_email,
+      appointmentDate: appt.appointment_date,
+      startTime: appt.start_time,
+      endTime: appt.end_time,
+      mainServiceName: appt.main_service_name,
+      mainServicePrice: Number(appt.main_service_price),
+      mainServiceDuration: appt.main_service_duration,
+      addons: Array.isArray(appt.addons)
+        ? (appt.addons as AppointmentAddon[])
+        : [],
+      totalDurationMinutes: appt.total_duration_minutes,
+      totalPrice: Number(appt.total_price),
+      currencyCode: settings.currency_code,
+      currencyLocale: settings.currency_locale,
+      notes: appt.notes,
+      toEmail: settings.notification_email,
+      studioReplyTo: settings.notification_email,
+      cancelledBy: "client" as const,
+    };
+
+    await Promise.all([
+      sendClientBookingCancelledEmail(cancelPayload),
+      sendAdminBookingCancelledEmail(cancelPayload),
+    ]);
   }
 
   revalidatePath("/reservar");

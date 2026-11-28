@@ -6,15 +6,22 @@ import type { Appointment, BlockedDate, Service } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
-export default async function ReservarPage() {
-  const [{ user, profile }, settings] = await Promise.all([
+export default async function ReservarPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string }>;
+}) {
+  const [{ user, profile }, settings, params] = await Promise.all([
     getCurrentUserAndProfile(),
     getSiteSettings(),
+    searchParams,
   ]);
 
   if (!user || !profile) {
     redirect("/login");
   }
+
+  const initialTab = params.tab === "history" ? "history" : "book";
 
   const supabase = await createClient();
 
@@ -41,6 +48,7 @@ export default async function ReservarPage() {
     <ClientBookingPanel
       profile={profile}
       settings={settings}
+      initialTab={initialTab}
       initialServices={(servicesRes.data ?? []) as Service[]}
       initialBlockedDates={(blockedRes.data ?? []) as BlockedDate[]}
       initialAppointments={(appointmentsRes.data ?? []) as Appointment[]}

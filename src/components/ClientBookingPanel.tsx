@@ -43,6 +43,7 @@ import type {
 interface ClientBookingPanelProps {
   profile: Profile;
   settings: SiteSettings;
+  initialTab?: "book" | "history";
   initialServices: Service[];
   initialBlockedDates: BlockedDate[];
   initialAppointments: Appointment[];
@@ -51,11 +52,12 @@ interface ClientBookingPanelProps {
 export function ClientBookingPanel({
   profile,
   settings,
+  initialTab = "book",
   initialServices,
   initialBlockedDates,
   initialAppointments,
 }: ClientBookingPanelProps) {
-  const [activeTab, setActiveTab] = useState<"book" | "history">("book");
+  const [activeTab, setActiveTab] = useState<"book" | "history">(initialTab);
   const [services, setServices] = useState<Service[]>(initialServices);
   const [blockedDates, setBlockedDates] = useState<BlockedDate[]>(initialBlockedDates);
   const [appointments, setAppointments] = useState<Appointment[]>(initialAppointments);
