@@ -64,7 +64,7 @@ export function ClientBookingPanel({
   initialBlockedDates,
   initialAppointments,
 }: ClientBookingPanelProps) {
-  const isAdminUser = profile.role === "admin";
+  const isAdminUser = profile.role?.trim().toLowerCase() === "admin";
   const [activeTab, setActiveTab] = useState<"book" | "history">(initialTab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
@@ -743,10 +743,14 @@ export function ClientBookingPanel({
                       <Calendar className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-fg" />
                       <input
                         type="date"
-                        min={isAdminUser ? undefined : todayISO}
+                        min={todayISO}
                         max={maxDateISO}
                         value={selectedDate}
-                        onChange={(e) => setSelectedDate(e.target.value)}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          if (!next) return;
+                          setSelectedDate(next < todayISO ? todayISO : next);
+                        }}
                         className="w-full rounded-xl border border-border bg-bg/50 py-2.5 pl-9 pr-3 text-sm font-medium text-fg focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
                       />
                     </div>
@@ -1086,7 +1090,7 @@ export function ClientBookingPanel({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
-                          {appt.status !== "cancelled" && (
+                          {appt.status === "confirmed" && (
                             <AddToCalendarButton
                               compact
                               event={{

@@ -996,7 +996,7 @@ export function AdminAgendaCalendar({
               )}
             </div>
 
-            {selectedAppointment.status !== "cancelled" && (
+            {selectedAppointment.status === "confirmed" && (
               <AddToCalendarButton
                 event={{
                   id: selectedAppointment.id,

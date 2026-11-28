@@ -288,7 +288,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5 leading-snug">
       {/* Primary Auth Views: Google + 2-Tab Switcher (Ingresar | Magic Link) */}
       {(mode === "signin" || mode === "magic") && (
         <>
@@ -296,7 +296,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
             type="button"
             onClick={handleGoogleLogin}
             disabled={googleLoading || loading}
-            className="flex w-full items-center justify-center gap-3 rounded-xl border border-border bg-surface px-4 py-3 text-sm font-medium text-fg shadow-xs transition hover:bg-surface-muted disabled:opacity-60 cursor-pointer"
+            className="flex w-full items-center justify-center gap-3 rounded-xl border border-border bg-surface px-4 py-2.5 text-sm font-medium text-fg shadow-xs transition hover:bg-surface-muted disabled:opacity-60 cursor-pointer"
           >
             {googleLoading ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -398,11 +398,11 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
       )}
 
       {/* Form */}
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-3">
         {/* Signup: Full Name first */}
         {mode === "signup" && (
           <div>
-            <label className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-muted-fg">
+            <label className="mb-1 block text-xs font-medium uppercase tracking-wider text-muted-fg">
               Nombre completo
             </label>
             <div className="relative">
@@ -414,7 +414,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
                 required
                 autoComplete="name"
                 placeholder="Ej. María Fernanda López"
-                className="w-full rounded-xl border border-border bg-bg/50 py-2.5 pl-10 pr-4 text-sm text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                className="w-full rounded-xl border border-border bg-bg/50 py-2 pl-10 pr-4 text-sm text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
               />
             </div>
           </div>
@@ -422,7 +422,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
 
         {/* Email field (all modes) */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between gap-2">
+          <div className="mb-1 flex items-center justify-between gap-2">
             <label className="block text-xs font-medium uppercase tracking-wider text-muted-fg">
               Correo electrónico
             </label>
@@ -455,7 +455,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
               readOnly={mode === "magic" && magicStep === "new_user"}
               autoComplete="email"
               placeholder="tu@correo.com"
-              className={`w-full rounded-xl border border-border bg-bg/50 py-2.5 pl-10 pr-4 text-sm text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 ${
+              className={`w-full rounded-xl border border-border bg-bg/50 py-2 pl-10 pr-4 text-sm text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 ${
                 mode === "magic" && magicStep === "new_user"
                   ? "opacity-75"
                   : ""
@@ -463,7 +463,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
             />
           </div>
           {mode === "magic" && magicStep === "email" && (
-            <p className="mt-1.5 text-[11px] text-muted-fg">
+            <p className="mt-1 text-[11px] leading-snug text-muted-fg">
               Verificaremos si ya estás registrada para enviar tu enlace sin
               pedirte datos adicionales.
             </p>
@@ -472,13 +472,13 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
 
         {/* Magic Link Step 2: Only shown if email is NOT registered yet */}
         {mode === "magic" && magicStep === "new_user" && (
-          <div className="space-y-3 rounded-2xl border border-accent/30 bg-accent/5 p-3.5">
-            <p className="text-xs font-medium text-fg">
+          <div className="space-y-2.5 rounded-2xl border border-accent/30 bg-accent/5 p-3">
+            <p className="text-xs leading-snug font-medium text-fg">
               Es tu primera vez con este correo. Escribe tu nombre para crear tu
               cuenta y enviarte el enlace mágico:
             </p>
             <div>
-              <label className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-muted-fg">
+              <label className="mb-1 block text-xs font-medium uppercase tracking-wider text-muted-fg">
                 Nombre completo
               </label>
               <div className="relative">
@@ -491,7 +491,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
                   autoFocus
                   autoComplete="name"
                   placeholder="Ej. María Fernanda López"
-                  className="w-full rounded-xl border border-border bg-surface py-2.5 pl-10 pr-4 text-sm text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                  className="w-full rounded-xl border border-border bg-surface py-2 pl-10 pr-4 text-sm text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
                 />
               </div>
             </div>
@@ -501,7 +501,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
         {/* Password field with Show/Hide toggle (Signin & Signup) */}
         {(mode === "signin" || mode === "signup") && (
           <div>
-            <label className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-muted-fg">
+            <label className="mb-1 block text-xs font-medium uppercase tracking-wider text-muted-fg">
               Contraseña
             </label>
             <div className="relative">
@@ -516,7 +516,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
                   mode === "signup" ? "new-password" : "current-password"
                 }
                 placeholder="Mínimo 6 caracteres"
-                className="w-full rounded-xl border border-border bg-bg/50 py-2.5 pl-10 pr-11 text-sm text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                className="w-full rounded-xl border border-border bg-bg/50 py-2 pl-10 pr-11 text-sm text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
               />
               <button
                 type="button"
@@ -538,7 +538,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
 
         {/* Remember me + Forgot password (Signin only) */}
         {mode === "signin" && (
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <label className="inline-flex items-center gap-2 text-fg cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -563,7 +563,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
         <button
           type="submit"
           disabled={loading || googleLoading}
-          className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-medium text-primary-fg shadow-sm transition hover:opacity-90 disabled:opacity-60 cursor-pointer"
+          className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-fg shadow-sm transition hover:opacity-90 disabled:opacity-60 cursor-pointer"
         >
           {loading ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -584,7 +584,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
 
       {/* Bottom Account Switcher Pill Card (matches reference design) */}
       {(mode === "signin" || mode === "magic") && (
-        <div className="rounded-2xl bg-surface-muted/85 px-4 py-3.5 text-center text-sm text-muted-fg">
+        <div className="rounded-2xl bg-surface-muted/85 px-4 py-2.5 text-center text-sm text-muted-fg">
           ¿No tienes una cuenta?{" "}
           <button
             type="button"
@@ -597,7 +597,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
       )}
 
       {mode === "signup" && (
-        <div className="rounded-2xl bg-surface-muted/85 px-4 py-3.5 text-center text-sm text-muted-fg">
+        <div className="rounded-2xl bg-surface-muted/85 px-4 py-2.5 text-center text-sm text-muted-fg">
           ¿Ya tienes una cuenta?{" "}
           <button
             type="button"
@@ -610,7 +610,7 @@ export function AuthForm({ initialMode = "signin", initialError }: AuthFormProps
       )}
 
       {mode === "forgot" && (
-        <div className="rounded-2xl bg-surface-muted/85 px-4 py-3.5 text-center text-sm text-muted-fg">
+        <div className="rounded-2xl bg-surface-muted/85 px-4 py-2.5 text-center text-sm text-muted-fg">
           <button
             type="button"
             onClick={() => switchMode("signin")}

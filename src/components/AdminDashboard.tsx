@@ -1332,7 +1332,7 @@ export function AdminDashboard({
                               </button>
                             )}
 
-                            {appt.status !== "cancelled" && (
+                            {appt.status === "confirmed" && (
                               <AddToCalendarButton
                                 compact
                                 event={{

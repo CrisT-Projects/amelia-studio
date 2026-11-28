@@ -32,8 +32,8 @@ export default async function LoginPage({
       : "signin";
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center px-4 py-10">
-      <div className="w-full max-w-md space-y-6">
+    <div className="min-h-screen flex flex-col items-center justify-center px-4 py-6 sm:py-8">
+      <div className="w-full max-w-md space-y-4">
         <div className="flex items-center justify-between">
           <Link
             href="/"
@@ -44,9 +44,9 @@ export default async function LoginPage({
           </Link>
         </div>
 
-        <div className="relative overflow-hidden rounded-3xl border border-accent/35 bg-surface p-7 shadow-xl sm:p-8">
+        <div className="relative overflow-hidden rounded-3xl border border-accent/35 bg-surface p-6 shadow-xl sm:p-7">
           <div className="absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r from-primary via-accent to-accent/60" />
-          <div className="mb-7 flex flex-col items-center text-center pt-1">
+          <div className="mb-5 flex flex-col items-center text-center pt-0.5">
             <BrandMark settings={settings} size="md" showTagline={true} />
           </div>
 
