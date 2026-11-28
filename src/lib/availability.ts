@@ -7,6 +7,35 @@ export interface TimeSlotOption {
   endLabel: string; // e.g., 10:30 AM
 }
 
+export const WEEKDAYS_ES: { day: number; short: string; label: string }[] = [
+  { day: 1, short: "Lun", label: "Lunes" },
+  { day: 2, short: "Mar", label: "Martes" },
+  { day: 3, short: "Mié", label: "Miércoles" },
+  { day: 4, short: "Jue", label: "Jueves" },
+  { day: 5, short: "Vie", label: "Viernes" },
+  { day: 6, short: "Sáb", label: "Sábado" },
+  { day: 0, short: "Dom", label: "Domingo" },
+];
+
+/** Returns 0..6 (0=Sunday..6=Saturday) for a YYYY-MM-DD string. */
+export function getDayOfWeek(isoDate: string): number {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  if (!year || !month || !day) return -1;
+  return new Date(year, month - 1, day).getDay();
+}
+
+export function isWorkingDay(isoDate: string, workingDays?: number[] | null): boolean {
+  if (!Array.isArray(workingDays) || workingDays.length === 0) return true;
+  return workingDays.includes(getDayOfWeek(isoDate));
+}
+
+export function formatWorkingDaysSummary(workingDays?: number[] | null): string {
+  const active = Array.isArray(workingDays) ? workingDays : [1, 2, 3, 4, 5, 6];
+  return WEEKDAYS_ES.filter((w) => active.includes(w.day))
+    .map((w) => w.short)
+    .join(", ");
+}
+
 /** Converts HH:MM or HH:MM:SS to total minutes from midnight. */
 export function timeToMinutes(timeStr: string): number {
   const parts = timeStr.split(":").map(Number);
@@ -56,13 +85,15 @@ export function formatDateSpanish(isoDate: string): string {
 
 /**
  * Calculates free booking slots in intervals (default 30 min) within working hours
- * (default 09:00 to 18:00), accounting for total service duration and existing
- * non-cancelled appointments.
+ * (default 09:00 to 18:00), accounting for working days, full-day blocks,
+ * partial hour-range blocks, total service duration, and existing non-cancelled appointments.
  */
 export function computeAvailableSlots(params: {
   selectedDate: string; // YYYY-MM-DD
   totalDurationMinutes: number;
   busySlots: BusySlot[];
+  blockedTimeSlots?: BusySlot[];
+  workingDays?: number[];
   workStartTime?: string; // HH:MM:SS
   workEndTime?: string; // HH:MM:SS
   intervalMinutes?: number;
@@ -72,13 +103,19 @@ export function computeAvailableSlots(params: {
     selectedDate,
     totalDurationMinutes,
     busySlots,
+    blockedTimeSlots = [],
+    workingDays,
     workStartTime = "09:00:00",
     workEndTime = "18:00:00",
     intervalMinutes = 30,
     isBlockedDate = false,
   } = params;
 
-  if (isBlockedDate || totalDurationMinutes <= 0) {
+  if (
+    isBlockedDate ||
+    totalDurationMinutes <= 0 ||
+    !isWorkingDay(selectedDate, workingDays)
+  ) {
     return [];
   }
 
@@ -86,7 +123,7 @@ export function computeAvailableSlots(params: {
   const workEnd = timeToMinutes(workEndTime);
   const step = Math.max(15, intervalMinutes);
 
-  const busyIntervals = busySlots.map((slot) => ({
+  const busyIntervals = [...busySlots, ...blockedTimeSlots].map((slot) => ({
     start: timeToMinutes(slot.start_time),
     end: timeToMinutes(slot.end_time),
   }));

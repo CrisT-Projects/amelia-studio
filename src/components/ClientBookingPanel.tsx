@@ -22,11 +22,14 @@ import {
   computeAvailableSlots,
   formatDateSpanish,
   formatTime12h,
+  formatWorkingDaysSummary,
   getLocalTodayISO,
+  isWorkingDay,
 } from "@/lib/availability";
 import { formatCurrency, formatDuration } from "@/lib/themes";
 import { BrandMark } from "@/components/BrandMark";
 import { StatusBadge } from "@/components/StatusBadge";
+import { AddToCalendarButton } from "@/components/AddToCalendarButton";
 import {
   cancelOwnAppointmentAction,
   createAppointmentAction,
@@ -159,9 +162,32 @@ export function ClientBookingPanel({
     };
   }, [selectedDate]);
 
-  const blockedRecord = useMemo(
-    () => blockedDates.find((b) => b.blocked_date === selectedDate) ?? null,
+  const blockedForSelectedDate = useMemo(
+    () => blockedDates.filter((b) => b.blocked_date === selectedDate),
     [blockedDates, selectedDate]
+  );
+
+  const fullDayBlockedRecord = useMemo(
+    () =>
+      blockedForSelectedDate.find((b) => !b.start_time && !b.end_time) ?? null,
+    [blockedForSelectedDate]
+  );
+
+  const partialBlockedSlots = useMemo(
+    () =>
+      blockedForSelectedDate
+        .filter((b) => Boolean(b.start_time && b.end_time))
+        .map((b) => ({
+          start_time: b.start_time!,
+          end_time: b.end_time!,
+          reason: b.reason,
+        })),
+    [blockedForSelectedDate]
+  );
+
+  const isSelectedDayWorking = useMemo(
+    () => isWorkingDay(selectedDate, settings.working_days),
+    [selectedDate, settings.working_days]
   );
 
   const selectedAddonsList = useMemo(() => {
@@ -196,19 +222,23 @@ export function ClientBookingPanel({
       selectedDate,
       totalDurationMinutes: totalDuration,
       busySlots,
+      blockedTimeSlots: partialBlockedSlots,
+      workingDays: settings.working_days,
       workStartTime: settings.work_start_time,
       workEndTime: settings.work_end_time,
       intervalMinutes: settings.slot_interval_minutes,
-      isBlockedDate: Boolean(blockedRecord),
+      isBlockedDate: Boolean(fullDayBlockedRecord),
     });
   }, [
     selectedDate,
     totalDuration,
     busySlots,
+    partialBlockedSlots,
+    settings.working_days,
     settings.work_start_time,
     settings.work_end_time,
     settings.slot_interval_minutes,
-    blockedRecord,
+    fullDayBlockedRecord,
   ]);
 
   const selectedSlotObj = useMemo(
@@ -558,9 +588,10 @@ export function ClientBookingPanel({
                       Fecha y horario disponible
                     </h2>
                     <p className="mt-1 text-xs text-muted-fg">
-                      Horario laboral:{" "}
+                      Días de atención:{" "}
+                      {formatWorkingDaysSummary(settings.working_days)} ·{" "}
                       {formatTime12h(settings.work_start_time)} a{" "}
-                      {formatTime12h(settings.work_end_time)} · Intervalos cada{" "}
+                      {formatTime12h(settings.work_end_time)} · Bloques cada{" "}
                       {settings.slot_interval_minutes} min
                     </p>
                   </div>
@@ -584,21 +615,41 @@ export function ClientBookingPanel({
 
                 {upcomingBlockedDates.length > 0 && (
                   <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-muted-fg">
-                    <span className="font-medium">Próximos días sin servicio:</span>
+                    <span className="font-medium">Próximos bloqueos:</span>
                     {upcomingBlockedDates.map((b) => (
                       <span
                         key={b.id}
                         className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-muted px-2.5 py-0.5 text-[11px]"
                       >
                         <Ban className="h-3 w-3 text-accent" />
-                        {b.blocked_date} ({b.reason})
+                        {b.blocked_date}
+                        {b.start_time && b.end_time
+                          ? ` (${formatTime12h(b.start_time)}–${formatTime12h(
+                              b.end_time
+                            )})`
+                          : ""}{" "}
+                        · {b.reason}
                       </span>
                     ))}
                   </div>
                 )}
 
                 <div className="mt-6">
-                  {blockedRecord ? (
+                  {!isSelectedDayWorking ? (
+                    <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+                      <Ban className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+                      <div>
+                        <p className="font-semibold capitalize">
+                          Sin atención el {formatDateSpanish(selectedDate)}
+                        </p>
+                        <p className="mt-0.5 text-xs opacity-90">
+                          Días laborables del estudio:{" "}
+                          {formatWorkingDaysSummary(settings.working_days)}. Por
+                          favor elige otra fecha en el calendario.
+                        </p>
+                      </div>
+                    </div>
+                  ) : fullDayBlockedRecord ? (
                     <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
                       <Ban className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
                       <div>
@@ -606,8 +657,8 @@ export function ClientBookingPanel({
                           Sin servicio el {formatDateSpanish(selectedDate)}
                         </p>
                         <p className="mt-0.5 text-xs opacity-90">
-                          Motivo: {blockedRecord.reason}. Por favor selecciona
-                          otra fecha en el calendario.
+                          Motivo: {fullDayBlockedRecord.reason}. Por favor
+                          selecciona otra fecha en el calendario.
                         </p>
                       </div>
                     </div>
@@ -855,7 +906,7 @@ export function ClientBookingPanel({
                         )}
                       </div>
 
-                      <div className="flex items-center justify-between gap-4 sm:flex-col sm:items-end">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:flex-col sm:items-end">
                         <div className="text-right">
                           <p className="text-lg font-semibold text-fg">
                             {formatCurrency(
@@ -869,21 +920,49 @@ export function ClientBookingPanel({
                           </p>
                         </div>
 
-                        {canCancel && (
-                          <button
-                            type="button"
-                            disabled={cancellingId === appt.id}
-                            onClick={() => handleCancelOwn(appt.id)}
-                            className="inline-flex items-center gap-1 rounded-full border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-800 hover:bg-rose-100 transition disabled:opacity-50 cursor-pointer"
-                          >
-                            {cancellingId === appt.id ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <XCircle className="h-3.5 w-3.5" />
-                            )}
-                            Cancelar
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {appt.status !== "cancelled" && (
+                            <AddToCalendarButton
+                              compact
+                              event={{
+                                id: appt.id,
+                                brandName: settings.brand_name,
+                                appointmentDate: appt.appointment_date,
+                                startTime: appt.start_time,
+                                endTime: appt.end_time,
+                                mainServiceName: appt.main_service_name,
+                                addons: Array.isArray(appt.addons)
+                                  ? appt.addons
+                                  : [],
+                                totalDurationMinutes:
+                                  appt.total_duration_minutes,
+                                totalPrice: Number(appt.total_price),
+                                currencyCode: settings.currency_code,
+                                currencyLocale: settings.currency_locale,
+                                notes: appt.notes,
+                                timezone:
+                                  settings.studio_timezone || "America/Bogota",
+                                perspective: "client",
+                              }}
+                            />
+                          )}
+
+                          {canCancel && (
+                            <button
+                              type="button"
+                              disabled={cancellingId === appt.id}
+                              onClick={() => handleCancelOwn(appt.id)}
+                              className="inline-flex items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-[11px] font-medium text-rose-800 hover:bg-rose-100 transition disabled:opacity-50 cursor-pointer"
+                            >
+                              {cancellingId === appt.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <XCircle className="h-3.5 w-3.5" />
+                              )}
+                              Cancelar
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );

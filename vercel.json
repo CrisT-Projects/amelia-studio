@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "src/app/api/schedules/reminders/route.ts": {
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
+    }
+  },
+  "schedules": {
+    "appointment-reminders": {
+      "schedule": "*/30 * * * *",
+      "timezone": "America/Bogota",
+      "function": "api/schedules/reminders"
+    }
+  }
+}

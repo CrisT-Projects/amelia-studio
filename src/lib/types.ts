@@ -36,6 +36,10 @@ export interface SiteSettings {
   work_start_time: string;
   work_end_time: string;
   slot_interval_minutes: number;
+  working_days: number[]; // 0=Dom, 1=Lun, 2=Mar, 3=Mié, 4=Jue, 5=Vie, 6=Sáb
+  reminder_enabled: boolean;
+  reminder_hours_before: number;
+  studio_timezone: string;
   updated_at: string;
 }
 
@@ -56,6 +60,8 @@ export interface Service {
 export interface BlockedDate {
   id: string;
   blocked_date: string; // YYYY-MM-DD
+  start_time: string | null; // HH:MM:SS or null (full day)
+  end_time: string | null; // HH:MM:SS or null (full day)
   reason: string;
   created_by: string | null;
   created_at: string;
@@ -86,6 +92,7 @@ export interface Appointment {
   total_price: number;
   status: AppointmentStatus;
   notes: string;
+  reminder_sent_at: string | null;
   created_at: string;
   updated_at: string;
 }

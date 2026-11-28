@@ -4,7 +4,7 @@ import { Calendar, Clock, Sparkles, ArrowRight, CheckCircle2 } from "lucide-reac
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
 import { formatCurrency, formatDuration } from "@/lib/themes";
-import { formatTime12h } from "@/lib/availability";
+import { formatTime12h, formatWorkingDaysSummary } from "@/lib/availability";
 import { BrandMark } from "@/components/BrandMark";
 import type { Service } from "@/lib/types";
 
@@ -113,7 +113,10 @@ export default async function HomePage() {
                 <div className="flex flex-wrap gap-3 pt-4 text-xs sm:text-sm">
                   <div className="inline-flex items-center gap-2 rounded-full border border-border bg-surface/90 px-3.5 py-1.5 text-muted-fg">
                     <Clock className="h-4 w-4 text-accent" />
-                    <span>Horario: {scheduleLabel}</span>
+                    <span>
+                      {formatWorkingDaysSummary(settings.working_days)} ·{" "}
+                      {scheduleLabel}
+                    </span>
                   </div>
                   <div className="inline-flex items-center gap-2 rounded-full border border-border bg-surface/90 px-3.5 py-1.5 text-muted-fg">
                     <Calendar className="h-4 w-4 text-accent" />

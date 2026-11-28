@@ -115,6 +115,10 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   work_start_time: "09:00:00",
   work_end_time: "18:00:00",
   slot_interval_minutes: 30,
+  working_days: [1, 2, 3, 4, 5, 6],
+  reminder_enabled: true,
+  reminder_hours_before: 24,
+  studio_timezone: "America/Bogota",
   updated_at: new Date().toISOString(),
 };
 

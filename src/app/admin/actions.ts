@@ -8,6 +8,7 @@ import {
   sendClientBookingCancelledEmail,
   sendClientBookingConfirmedEmail,
 } from "@/lib/email";
+import { dispatchDueReminders, type DispatchRemindersResult } from "@/lib/reminders";
 import type {
   Appointment,
   AppointmentAddon,
@@ -58,6 +59,35 @@ export async function getAppointmentsByDateAction(
   }
 }
 
+export async function getAppointmentsInRangeAction(
+  startDate: string,
+  endDate: string
+): Promise<{ ok: true; appointments: Appointment[] } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const { data, error } = await supabase
+      .from("appointments")
+      .select("*")
+      .gte("appointment_date", startDate)
+      .lte("appointment_date", endDate)
+      .order("appointment_date", { ascending: true })
+      .order("start_time", { ascending: true });
+
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+
+    return { ok: true, appointments: (data ?? []) as Appointment[] };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Error cargando calendario.",
+    };
+  }
+}
+
 export async function updateAppointmentStatusAction(
   appointmentId: string,
   status: AppointmentStatus
@@ -88,13 +118,13 @@ export async function updateAppointmentStatusAction(
 
     const updated = data as Appointment;
 
-    // Notify client (and admin on cancellation) when status changes
     if (
       (status === "confirmed" && existing?.status !== "confirmed") ||
       (status === "cancelled" && existing?.status !== "cancelled")
     ) {
       const settings = await getSiteSettings();
       const baseDetails = {
+        id: updated.id,
         brandName: settings.brand_name,
         clientName: updated.client_name,
         clientEmail: updated.client_email,
@@ -112,6 +142,7 @@ export async function updateAppointmentStatusAction(
         currencyCode: settings.currency_code,
         currencyLocale: settings.currency_locale,
         notes: updated.notes,
+        timezone: settings.studio_timezone || "America/Bogota",
         studioReplyTo: settings.notification_email,
       };
 
@@ -242,12 +273,12 @@ export async function addBlockedDateRangeAction(
     const supabase = await createClient();
 
     const start = new Date(`${startDate}T00:00:00`);
-    const end = new Date(`${(endDate || startDate)}T00:00:00`);
+    const end = new Date(`${endDate || startDate}T00:00:00`);
     if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) {
       return { ok: false, error: "Rango de fechas no válido." };
     }
 
-    const datesToBlock: { blocked_date: string; reason: string; created_by: string }[] = [];
+    const added: BlockedDate[] = [];
     const cursor = new Date(start);
     let safety = 0;
 
@@ -255,31 +286,102 @@ export async function addBlockedDateRangeAction(
       const yyyy = cursor.getFullYear();
       const mm = String(cursor.getMonth() + 1).padStart(2, "0");
       const dd = String(cursor.getDate()).padStart(2, "0");
-      datesToBlock.push({
-        blocked_date: `${yyyy}-${mm}-${dd}`,
-        reason: reason.trim() || "Vacaciones / Sin servicio",
-        created_by: profile.id,
-      });
+      const iso = `${yyyy}-${mm}-${dd}`;
+
+      const { data: existingFull } = await supabase
+        .from("blocked_dates")
+        .select("id")
+        .eq("blocked_date", iso)
+        .is("start_time", null)
+        .is("end_time", null)
+        .maybeSingle();
+
+      if (existingFull?.id) {
+        const { data: updated, error } = await supabase
+          .from("blocked_dates")
+          .update({ reason: reason.trim() || "Vacaciones / Sin servicio" })
+          .eq("id", existingFull.id)
+          .select("*")
+          .single();
+        if (error) return { ok: false, error: error.message };
+        if (updated) added.push(updated as BlockedDate);
+      } else {
+        const { data: inserted, error } = await supabase
+          .from("blocked_dates")
+          .insert({
+            blocked_date: iso,
+            start_time: null,
+            end_time: null,
+            reason: reason.trim() || "Vacaciones / Sin servicio",
+            created_by: profile.id,
+          })
+          .select("*")
+          .single();
+        if (error) return { ok: false, error: error.message };
+        if (inserted) added.push(inserted as BlockedDate);
+      }
+
       cursor.setDate(cursor.getDate() + 1);
       safety += 1;
     }
 
-    const { data, error } = await supabase
-      .from("blocked_dates")
-      .upsert(datesToBlock, { onConflict: "blocked_date" })
-      .select("*");
-
-    if (error) {
-      return { ok: false, error: error.message };
-    }
-
     revalidatePath("/admin");
     revalidatePath("/reservar");
-    return { ok: true, added: (data ?? []) as BlockedDate[] };
+    return { ok: true, added };
   } catch (err) {
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Error bloqueando fecha.",
+    };
+  }
+}
+
+export async function addBlockedTimeRangeAction(
+  blockedDate: string,
+  startTime: string,
+  endTime: string,
+  reason: string
+): Promise<{ ok: true; added: BlockedDate } | { ok: false; error: string }> {
+  try {
+    const { profile } = await requireAdmin();
+    const supabase = await createClient();
+
+    const normStart = startTime.length === 5 ? `${startTime}:00` : startTime;
+    const normEnd = endTime.length === 5 ? `${endTime}:00` : endTime;
+
+    if (!blockedDate || !normStart || !normEnd || normEnd <= normStart) {
+      return {
+        ok: false,
+        error: "La hora de fin debe ser posterior a la hora de inicio.",
+      };
+    }
+
+    const { data, error } = await supabase
+      .from("blocked_dates")
+      .insert({
+        blocked_date: blockedDate,
+        start_time: normStart,
+        end_time: normEnd,
+        reason: reason.trim() || "Horario bloqueado",
+        created_by: profile.id,
+      })
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        ok: false,
+        error: error?.message || "No se pudo bloquear el rango de horas.",
+      };
+    }
+
+    revalidatePath("/admin");
+    revalidatePath("/reservar");
+    return { ok: true, added: data as BlockedDate };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Error bloqueando horario.",
     };
   }
 }
@@ -307,6 +409,114 @@ export async function removeBlockedDateAction(
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Error desbloqueando fecha.",
+    };
+  }
+}
+
+export interface UpdateScheduleSettingsInput {
+  working_days: number[];
+  work_start_time: string;
+  work_end_time: string;
+  slot_interval_minutes: number;
+  reminder_enabled: boolean;
+  reminder_hours_before: number;
+}
+
+export async function updateScheduleSettingsAction(
+  input: UpdateScheduleSettingsInput
+): Promise<{ ok: true; settings: SiteSettings } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const cleanDays = Array.from(
+      new Set(
+        input.working_days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+      )
+    );
+
+    if (cleanDays.length === 0) {
+      return {
+        ok: false,
+        error: "Debes seleccionar al menos un día laboral.",
+      };
+    }
+
+    const startTime =
+      input.work_start_time.length === 5
+        ? `${input.work_start_time}:00`
+        : input.work_start_time;
+    const endTime =
+      input.work_end_time.length === 5
+        ? `${input.work_end_time}:00`
+        : input.work_end_time;
+
+    if (endTime <= startTime) {
+      return {
+        ok: false,
+        error: "La hora de cierre debe ser posterior a la hora de inicio.",
+      };
+    }
+
+    const hoursBefore = Math.max(
+      1,
+      Math.min(168, Math.round(Number(input.reminder_hours_before) || 24))
+    );
+
+    const { data, error } = await supabase
+      .from("site_settings")
+      .update({
+        working_days: cleanDays,
+        work_start_time: startTime,
+        work_end_time: endTime,
+        slot_interval_minutes: [15, 30, 60].includes(input.slot_interval_minutes)
+          ? input.slot_interval_minutes
+          : 30,
+        reminder_enabled: Boolean(input.reminder_enabled),
+        reminder_hours_before: hoursBefore,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", 1)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        ok: false,
+        error: error?.message || "No se pudo guardar el horario y recordatorios.",
+      };
+    }
+
+    revalidatePath("/", "layout");
+    revalidatePath("/admin");
+    revalidatePath("/reservar");
+    return { ok: true, settings: data as SiteSettings };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Error guardando horarios.",
+    };
+  }
+}
+
+export async function runRemindersNowAction(): Promise<
+  { ok: true; result: DispatchRemindersResult } | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+    const result = await dispatchDueReminders({
+      authenticatedSupabase: supabase,
+    });
+    revalidatePath("/admin");
+    return { ok: true, result };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "No se pudieron enviar los recordatorios.",
     };
   }
 }

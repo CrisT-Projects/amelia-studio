@@ -1,10 +1,12 @@
 import nodemailer from "nodemailer";
 import { Resend } from "resend";
 import { formatDateSpanish, formatTime12h } from "./availability";
+import { buildGoogleCalendarUrl } from "./calendar";
 import { formatCurrency, formatDuration } from "./themes";
 import type { AppointmentAddon } from "./types";
 
 export interface AppointmentEmailDetails {
+  id?: string;
   brandName: string;
   clientName: string;
   clientEmail: string;
@@ -20,6 +22,13 @@ export interface AppointmentEmailDetails {
   currencyCode: string;
   currencyLocale: string;
   notes?: string;
+  timezone?: string;
+}
+
+export interface ReminderEmailPayload extends AppointmentEmailDetails {
+  id: string;
+  studioReplyTo?: string;
+  hoursBefore: number;
 }
 
 export interface NewAppointmentEmailPayload extends AppointmentEmailDetails {
@@ -351,6 +360,22 @@ export async function sendClientBookingConfirmedEmail(
   }
 
   const myAppointmentsUrl = `${getBaseSiteUrl()}/reservar?tab=history`;
+  const googleCalUrl = buildGoogleCalendarUrl({
+    id: payload.id || `${payload.appointmentDate}-${payload.startTime}`,
+    brandName: payload.brandName,
+    appointmentDate: payload.appointmentDate,
+    startTime: payload.startTime,
+    endTime: payload.endTime,
+    mainServiceName: payload.mainServiceName,
+    addons: payload.addons,
+    totalDurationMinutes: payload.totalDurationMinutes,
+    totalPrice: payload.totalPrice,
+    currencyCode: payload.currencyCode,
+    currencyLocale: payload.currencyLocale,
+    notes: payload.notes,
+    timezone: payload.timezone || "America/Bogota",
+    perspective: "client",
+  });
   const firstName = payload.clientName.trim().split(" ")[0] || "Hola";
   const subject = `¡Tu cita en ${payload.brandName} ha sido confirmada! · ${payload.appointmentDate}`;
 
@@ -378,6 +403,15 @@ export async function sendClientBookingConfirmedEmail(
           ${renderSummaryRows(payload, false)}
 
           ${renderActionButton(myAppointmentsUrl, "Ver detalles de mi cita")}
+
+          <div style="margin-top:12px;text-align:center;">
+            <a
+              href="${escapeHtml(googleCalUrl)}"
+              style="display:inline-block;border:1px solid #decbb6;background:#fcf7f1;color:#6f5b4c;text-decoration:none;font-weight:600;font-size:12px;padding:9px 18px;border-radius:999px;"
+            >
+              + Añadir a Google Calendar
+            </a>
+          </div>
         </div>
       </div>
     </div>
@@ -502,6 +536,84 @@ export async function sendAdminBookingCancelledEmail(
   return sendEmail({
     to: recipient,
     replyTo: payload.clientEmail,
+    brandName: payload.brandName,
+    subject,
+    html,
+  });
+}
+
+/** Reminder email sent automatically to clients ahead of their scheduled appointment. */
+export async function sendAppointmentReminderEmail(
+  payload: ReminderEmailPayload
+) {
+  if (!payload.clientEmail?.trim()) {
+    return { sent: false, reason: "missing_client_email" };
+  }
+
+  const myAppointmentsUrl = `${getBaseSiteUrl()}/reservar?tab=history`;
+  const googleCalUrl = buildGoogleCalendarUrl({
+    id: payload.id,
+    brandName: payload.brandName,
+    appointmentDate: payload.appointmentDate,
+    startTime: payload.startTime,
+    endTime: payload.endTime,
+    mainServiceName: payload.mainServiceName,
+    addons: payload.addons,
+    totalDurationMinutes: payload.totalDurationMinutes,
+    totalPrice: payload.totalPrice,
+    currencyCode: payload.currencyCode,
+    currencyLocale: payload.currencyLocale,
+    notes: payload.notes,
+    timezone: payload.timezone || "America/Bogota",
+    perspective: "client",
+  });
+
+  const firstName = payload.clientName.trim().split(" ")[0] || "Hola";
+  const subject = `Recordatorio de tu cita en ${payload.brandName} · ${payload.appointmentDate} (${formatTime12h(
+    payload.startTime
+  )})`;
+
+  const html = `
+    <div style="font-family:'Helvetica Neue',Arial,sans-serif;background:#f6efe7;padding:32px 16px;color:#1b1410;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #decbb6;border-radius:16px;overflow:hidden;">
+        <div style="height:6px;background:linear-gradient(90deg,#1c1410,#a86434);"></div>
+        <div style="background:#1c1410;color:#fcf7f1;padding:24px 28px;">
+          <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">Recordatorio de Cita</p>
+          <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.12em;">${escapeHtml(
+            payload.brandName
+          )}</h1>
+        </div>
+        <div style="padding:28px;">
+          <div style="display:inline-block;background:#f9efe4;border:1px solid #dfbe9a;color:#8c4f24;font-size:12px;font-weight:600;padding:5px 12px;border-radius:999px;margin-bottom:16px;">
+            🔔 Tu cita es muy pronto
+          </div>
+
+          <p style="margin:0 0 18px;font-size:15px;color:#4a433d;line-height:1.55;">
+            ¡Hola <strong>${escapeHtml(firstName)}</strong>! Te recordamos que tienes una cita programada en <strong>${escapeHtml(
+              payload.brandName
+            )}</strong>. Aquí tienes los detalles:
+          </p>
+
+          ${renderSummaryRows(payload, false)}
+
+          ${renderActionButton(myAppointmentsUrl, "Ver detalles de mi cita")}
+
+          <div style="margin-top:12px;text-align:center;">
+            <a
+              href="${escapeHtml(googleCalUrl)}"
+              style="display:inline-block;border:1px solid #decbb6;background:#fcf7f1;color:#6f5b4c;text-decoration:none;font-weight:600;font-size:12px;padding:9px 18px;border-radius:999px;"
+            >
+              + Añadir a Google Calendar
+            </a>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  return sendEmail({
+    to: payload.clientEmail.trim(),
+    replyTo: payload.studioReplyTo,
     brandName: payload.brandName,
     subject,
     html,

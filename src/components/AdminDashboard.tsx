@@ -4,27 +4,32 @@ import { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  AlertCircle,
+  Bell,
   Calendar,
+  CalendarDays,
   CalendarOff,
   Check,
   CheckCircle2,
   Clock,
   Edit3,
   ExternalLink,
+  List,
   Loader2,
   LogOut,
   Palette,
   Plus,
   RotateCcw,
   Scissors,
+  Send,
   Trash2,
   Upload,
   X,
   XCircle,
-  AlertCircle,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
+  WEEKDAYS_ES,
   formatDateSpanish,
   formatTime12h,
   getLocalTodayISO,
@@ -38,12 +43,22 @@ import {
 } from "@/lib/themes";
 import { BrandMark } from "@/components/BrandMark";
 import { StatusBadge } from "@/components/StatusBadge";
+import { AddToCalendarButton } from "@/components/AddToCalendarButton";
+import {
+  AdminAgendaCalendar,
+  getRangeForCalendar,
+  type CalendarGranularity,
+} from "@/components/AdminAgendaCalendar";
 import {
   addBlockedDateRangeAction,
+  addBlockedTimeRangeAction,
   deleteServiceAction,
   getAppointmentsByDateAction,
+  getAppointmentsInRangeAction,
   removeBlockedDateAction,
+  runRemindersNowAction,
   updateAppointmentStatusAction,
+  updateScheduleSettingsAction,
   updateSiteSettingsAction,
   upsertServiceAction,
 } from "@/app/admin/actions";
@@ -58,7 +73,17 @@ import type {
   ThemePresetId,
 } from "@/lib/types";
 
-type AdminTab = "agenda" | "services" | "blocked" | "branding";
+type AdminTab = "agenda" | "services" | "schedule" | "branding";
+
+const REMINDER_PRESET_HOURS = [
+  { value: 1, label: "1 hora" },
+  { value: 2, label: "2 horas" },
+  { value: 3, label: "3 horas" },
+  { value: 6, label: "6 horas" },
+  { value: 12, label: "12 horas" },
+  { value: 24, label: "24 h (1 día)" },
+  { value: 48, label: "48 h (2 días)" },
+];
 
 interface AdminDashboardProps {
   profile: Profile;
@@ -81,17 +106,26 @@ export function AdminDashboard({
   const [activeTab, setActiveTab] = useState<AdminTab>("agenda");
   const [settings, setSettings] = useState<SiteSettings>(initialSettings);
 
-  // Agenda state
+  // ==================== AGENDA STATE ====================
+  const [agendaDisplay, setAgendaDisplay] = useState<"list" | "calendar">("list");
+  const [calendarGranularity, setCalendarGranularity] =
+    useState<CalendarGranularity>("week");
   const [selectedDate, setSelectedDate] = useState<string>(initialDate);
-  const [viewMode, setViewMode] = useState<"day" | "upcoming">("day");
+  const [listMode, setListMode] = useState<"day" | "upcoming">("day");
   const [appointments, setAppointments] = useState<Appointment[]>(initialAppointments);
+  const [calendarAppointments, setCalendarAppointments] = useState<Appointment[]>(
+    initialAppointments
+  );
+  const [selectedCalAppt, setSelectedCalAppt] = useState<Appointment | null>(null);
   const [loadingAgenda, setLoadingAgenda] = useState<boolean>(false);
   const [updatingApptId, setUpdatingApptId] = useState<string | null>(null);
 
-  // Services CRUD state
+  // ==================== SERVICES INLINE CRUD STATE ====================
   const [services, setServices] = useState<Service[]>(initialServices);
-  const [editingService, setEditingService] = useState<Service | null>(null);
-  const [showServiceForm, setShowServiceForm] = useState<boolean>(false);
+  const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
+  const [creatingCategory, setCreatingCategory] = useState<ServiceCategory | null>(
+    null
+  );
   const [svcName, setSvcName] = useState("");
   const [svcDescription, setSvcDescription] = useState("");
   const [svcCategory, setSvcCategory] = useState<ServiceCategory>("main");
@@ -100,13 +134,37 @@ export function AdminDashboard({
   const [svcAllowQty, setSvcAllowQty] = useState(false);
   const [svcActive, setSvcActive] = useState(true);
 
-  // Blocked dates state
+  // ==================== SCHEDULE, REMINDERS & BLOCKS STATE ====================
+  const [workingDays, setWorkingDays] = useState<number[]>(
+    Array.isArray(initialSettings.working_days) &&
+      initialSettings.working_days.length > 0
+      ? initialSettings.working_days
+      : [1, 2, 3, 4, 5, 6]
+  );
+  const [workStart, setWorkStart] = useState(
+    initialSettings.work_start_time.slice(0, 5)
+  );
+  const [workEnd, setWorkEnd] = useState(initialSettings.work_end_time.slice(0, 5));
+  const [slotInterval, setSlotInterval] = useState(
+    initialSettings.slot_interval_minutes
+  );
+  const [reminderEnabled, setReminderEnabled] = useState<boolean>(
+    initialSettings.reminder_enabled ?? true
+  );
+  const [reminderHours, setReminderHours] = useState<number>(
+    initialSettings.reminder_hours_before ?? 24
+  );
+  const [runningReminders, setRunningReminders] = useState<boolean>(false);
+
   const [blockedDates, setBlockedDates] = useState<BlockedDate[]>(initialBlockedDates);
+  const [blockType, setBlockType] = useState<"full_day" | "time_range">("full_day");
   const [blockStart, setBlockStart] = useState<string>(getLocalTodayISO());
   const [blockEnd, setBlockEnd] = useState<string>(getLocalTodayISO());
+  const [blockTimeStart, setBlockTimeStart] = useState<string>("12:00");
+  const [blockTimeEnd, setBlockTimeEnd] = useState<string>("14:00");
   const [blockReason, setBlockReason] = useState<string>("Vacaciones");
 
-  // Branding & Theme state
+  // ==================== BRANDING & THEME STATE ====================
   const [brandName, setBrandName] = useState(initialSettings.brand_name);
   const [brandTagline, setBrandTagline] = useState(initialSettings.brand_tagline);
   const [logoUrl, setLogoUrl] = useState(initialSettings.logo_url);
@@ -125,13 +183,6 @@ export function AdminDashboard({
   const [notificationEmail, setNotificationEmail] = useState(
     initialSettings.notification_email
   );
-  const [workStart, setWorkStart] = useState(
-    initialSettings.work_start_time.slice(0, 5)
-  );
-  const [workEnd, setWorkEnd] = useState(initialSettings.work_end_time.slice(0, 5));
-  const [slotInterval, setSlotInterval] = useState(
-    initialSettings.slot_interval_minutes
-  );
   const [uploadingLogo, setUploadingLogo] = useState(false);
 
   const [toast, setToast] = useState<{
@@ -144,7 +195,6 @@ export function AdminDashboard({
     setToast({ type, message });
   }
 
-  // Apply live theme preview directly to document root
   function previewTheme(partial: Partial<SiteSettings>) {
     const merged: Partial<SiteSettings> = {
       theme_preset: partial.theme_preset ?? themePreset,
@@ -168,10 +218,13 @@ export function AdminDashboard({
     });
   }
 
-  // Agenda handlers
-  async function loadAgenda(dateOrMode: string, mode: "day" | "upcoming" = "day") {
+  // ==================== AGENDA HANDLERS ====================
+  async function loadListAgenda(
+    dateOrMode: string,
+    mode: "day" | "upcoming" = "day"
+  ) {
     setLoadingAgenda(true);
-    setViewMode(mode);
+    setListMode(mode);
     if (mode === "day") setSelectedDate(dateOrMode);
 
     const res = await getAppointmentsByDateAction(
@@ -185,6 +238,34 @@ export function AdminDashboard({
     setLoadingAgenda(false);
   }
 
+  async function loadCalendarAgenda(
+    granularity: CalendarGranularity,
+    anchor: string
+  ) {
+    setLoadingAgenda(true);
+    setCalendarGranularity(granularity);
+    setSelectedDate(anchor);
+    setSelectedCalAppt(null);
+
+    const { startDate, endDate } = getRangeForCalendar(granularity, anchor);
+    const res = await getAppointmentsInRangeAction(startDate, endDate);
+    if (res.ok) {
+      setCalendarAppointments(res.appointments);
+    } else {
+      notify("error", res.error);
+    }
+    setLoadingAgenda(false);
+  }
+
+  function switchAgendaDisplay(next: "list" | "calendar") {
+    setAgendaDisplay(next);
+    if (next === "calendar") {
+      loadCalendarAgenda(calendarGranularity, selectedDate);
+    } else {
+      loadListAgenda(selectedDate, listMode);
+    }
+  }
+
   function shiftDate(days: number) {
     const [y, m, d] = selectedDate.split("-").map(Number);
     const dt = new Date(y, m - 1, d);
@@ -193,7 +274,7 @@ export function AdminDashboard({
       2,
       "0"
     )}-${String(dt.getDate()).padStart(2, "0")}`;
-    loadAgenda(nextIso, "day");
+    loadListAgenda(nextIso, "day");
   }
 
   async function handleStatusChange(
@@ -206,6 +287,12 @@ export function AdminDashboard({
       setAppointments((prev) =>
         prev.map((a) => (a.id === appointmentId ? res.appointment : a))
       );
+      setCalendarAppointments((prev) =>
+        prev.map((a) => (a.id === appointmentId ? res.appointment : a))
+      );
+      setSelectedCalAppt((prev) =>
+        prev && prev.id === appointmentId ? res.appointment : prev
+      );
       notify("success", "Estado de la cita actualizado correctamente.");
     } else {
       notify("error", res.error);
@@ -213,18 +300,23 @@ export function AdminDashboard({
     setUpdatingApptId(null);
   }
 
-  // Agenda KPIs
-  const agendaStats = useMemo(() => {
-    const active = appointments.filter((a) => a.status !== "cancelled");
-    const pending = appointments.filter((a) => a.status === "pending").length;
-    const confirmed = appointments.filter((a) => a.status === "confirmed").length;
-    const revenue = active.reduce((sum, a) => sum + Number(a.total_price), 0);
-    return { total: appointments.length, pending, confirmed, revenue };
-  }, [appointments]);
+  const activeAgendaSource =
+    agendaDisplay === "calendar" ? calendarAppointments : appointments;
 
-  // Service CRUD handlers
-  function openCreateService(category: ServiceCategory = "main") {
-    setEditingService(null);
+  const agendaStats = useMemo(() => {
+    const active = activeAgendaSource.filter((a) => a.status !== "cancelled");
+    const pending = activeAgendaSource.filter((a) => a.status === "pending").length;
+    const confirmed = activeAgendaSource.filter(
+      (a) => a.status === "confirmed"
+    ).length;
+    const revenue = active.reduce((sum, a) => sum + Number(a.total_price), 0);
+    return { total: activeAgendaSource.length, pending, confirmed, revenue };
+  }, [activeAgendaSource]);
+
+  // ==================== INLINE SERVICES CRUD HANDLERS ====================
+  function openCreateService(category: ServiceCategory) {
+    setEditingServiceId(null);
+    setCreatingCategory(category);
     setSvcName("");
     setSvcDescription("");
     setSvcCategory(category);
@@ -232,11 +324,11 @@ export function AdminDashboard({
     setSvcPrice(category === "main" ? 45000 : 10000);
     setSvcAllowQty(category === "addon");
     setSvcActive(true);
-    setShowServiceForm(true);
   }
 
-  function openEditService(service: Service) {
-    setEditingService(service);
+  function openInlineEditService(service: Service) {
+    setCreatingCategory(null);
+    setEditingServiceId(service.id);
     setSvcName(service.name);
     setSvcDescription(service.description);
     setSvcCategory(service.category);
@@ -244,14 +336,18 @@ export function AdminDashboard({
     setSvcPrice(Number(service.price));
     setSvcAllowQty(service.allow_quantity);
     setSvcActive(service.is_active);
-    setShowServiceForm(true);
   }
 
-  function handleSaveService(e: React.FormEvent) {
+  function cancelServiceEditor() {
+    setEditingServiceId(null);
+    setCreatingCategory(null);
+  }
+
+  function handleSaveService(e: React.FormEvent, existingService?: Service) {
     e.preventDefault();
     startTransition(async () => {
       const res = await upsertServiceAction({
-        id: editingService?.id,
+        id: existingService?.id,
         name: svcName,
         description: svcDescription,
         category: svcCategory,
@@ -259,7 +355,7 @@ export function AdminDashboard({
         price: Number(svcPrice),
         allow_quantity: svcAllowQty,
         is_active: svcActive,
-        sort_order: editingService?.sort_order,
+        sort_order: existingService?.sort_order,
       });
 
       if (!res.ok) {
@@ -267,7 +363,7 @@ export function AdminDashboard({
         return;
       }
 
-      if (editingService) {
+      if (existingService) {
         setServices((prev) =>
           prev.map((s) => (s.id === res.service.id ? res.service : s))
         );
@@ -276,8 +372,7 @@ export function AdminDashboard({
         setServices((prev) => [...prev, res.service]);
         notify("success", `Servicio "${res.service.name}" creado.`);
       }
-      setShowServiceForm(false);
-      setEditingService(null);
+      cancelServiceEditor();
     });
   }
 
@@ -297,34 +392,115 @@ export function AdminDashboard({
         return;
       }
       setServices((prev) => prev.filter((s) => s.id !== service.id));
+      if (editingServiceId === service.id) setEditingServiceId(null);
       notify("success", `Servicio "${service.name}" eliminado.`);
     });
   }
 
-  // Blocked dates handlers
-  function handleAddBlockedDates(e: React.FormEvent) {
+  // ==================== SCHEDULE, REMINDERS & BLOCKS HANDLERS ====================
+  function toggleWorkingDay(day: number) {
+    setWorkingDays((prev) =>
+      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
+    );
+  }
+
+  function handleSaveScheduleAndReminders(e: React.FormEvent) {
     e.preventDefault();
     startTransition(async () => {
-      const res = await addBlockedDateRangeAction(
-        blockStart,
-        blockEnd || blockStart,
-        blockReason
-      );
+      const res = await updateScheduleSettingsAction({
+        working_days: workingDays,
+        work_start_time: workStart,
+        work_end_time: workEnd,
+        slot_interval_minutes: slotInterval,
+        reminder_enabled: reminderEnabled,
+        reminder_hours_before: reminderHours,
+      });
+
       if (!res.ok) {
         notify("error", res.error);
         return;
       }
-      setBlockedDates((prev) => {
-        const map = new Map(prev.map((b) => [b.blocked_date, b]));
-        res.added.forEach((b) => map.set(b.blocked_date, b));
-        return Array.from(map.values()).sort((a, b) =>
-          a.blocked_date.localeCompare(b.blocked_date)
-        );
-      });
+
+      setSettings(res.settings);
       notify(
         "success",
-        `Se bloquearon ${res.added.length} día(s) correctamente.`
+        "Días laborables, horario y configuración de recordatorios guardados."
       );
+      router.refresh();
+    });
+  }
+
+  async function handleRunRemindersNow() {
+    setRunningReminders(true);
+    const res = await runRemindersNowAction();
+    if (!res.ok) {
+      notify("error", res.error);
+    } else if (res.result.skippedReason === "reminders_disabled") {
+      notify(
+        "error",
+        "Los recordatorios están desactivados. Actívalos y guarda primero."
+      );
+    } else if (res.result.checked === 0) {
+      notify(
+        "success",
+        `Revisión completada: no hay citas pendientes dentro de las próximas ${settings.reminder_hours_before} hora(s).`
+      );
+    } else {
+      notify(
+        "success",
+        `Recordatorios procesados: ${res.result.sent} enviado(s), ${res.result.failed} con error.`
+      );
+    }
+    setRunningReminders(false);
+  }
+
+  function handleAddBlock(e: React.FormEvent) {
+    e.preventDefault();
+    startTransition(async () => {
+      if (blockType === "full_day") {
+        const res = await addBlockedDateRangeAction(
+          blockStart,
+          blockEnd || blockStart,
+          blockReason
+        );
+        if (!res.ok) {
+          notify("error", res.error);
+          return;
+        }
+        setBlockedDates((prev) => {
+          const map = new Map(prev.map((b) => [b.id, b]));
+          res.added.forEach((b) => map.set(b.id, b));
+          return Array.from(map.values()).sort((a, b) =>
+            a.blocked_date.localeCompare(b.blocked_date)
+          );
+        });
+        notify(
+          "success",
+          `Se bloquearon ${res.added.length} día(s) completo(s).`
+        );
+      } else {
+        const res = await addBlockedTimeRangeAction(
+          blockStart,
+          blockTimeStart,
+          blockTimeEnd,
+          blockReason
+        );
+        if (!res.ok) {
+          notify("error", res.error);
+          return;
+        }
+        setBlockedDates((prev) =>
+          [...prev, res.added].sort((a, b) =>
+            a.blocked_date.localeCompare(b.blocked_date)
+          )
+        );
+        notify(
+          "success",
+          `Horario ${formatTime12h(res.added.start_time!)} – ${formatTime12h(
+            res.added.end_time!
+          )} bloqueado para el ${res.added.blocked_date}.`
+        );
+      }
     });
   }
 
@@ -336,11 +512,11 @@ export function AdminDashboard({
         return;
       }
       setBlockedDates((prev) => prev.filter((b) => b.id !== id));
-      notify("success", "Día desbloqueado. Ya está disponible para reservas.");
+      notify("success", "Bloqueo eliminado. El espacio vuelve a estar libre.");
     });
   }
 
-  // Logo upload to Supabase Storage
+  // ==================== BRANDING HANDLERS ====================
   async function handleLogoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -416,6 +592,146 @@ export function AdminDashboard({
   const mainServices = services.filter((s) => s.category === "main");
   const addonServices = services.filter((s) => s.category === "addon");
 
+  function renderInlineServiceEditor(existingService?: Service) {
+    return (
+      <form
+        onSubmit={(e) => handleSaveService(e, existingService)}
+        className="rounded-2xl border-2 border-accent bg-surface p-4 shadow-md space-y-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-xs font-semibold uppercase tracking-wider text-accent">
+            {existingService
+              ? "Editando servicio"
+              : svcCategory === "main"
+              ? "Nuevo servicio principal"
+              : "Nuevo adicional / diseño"}
+          </p>
+          <button
+            type="button"
+            onClick={cancelServiceEditor}
+            className="rounded-full p-1 text-muted-fg hover:bg-surface-muted cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-[11px] font-medium text-muted-fg">
+              Nombre
+            </label>
+            <input
+              type="text"
+              required
+              autoFocus
+              value={svcName}
+              onChange={(e) => setSvcName(e.target.value)}
+              placeholder="Ej. Manicura Semipermanente"
+              className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-muted-fg">
+              Duración (min)
+            </label>
+            <input
+              type="number"
+              min={5}
+              max={480}
+              step={5}
+              required
+              value={svcDuration}
+              onChange={(e) => setSvcDuration(Number(e.target.value))}
+              className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-muted-fg">
+              Precio ({settings.currency_code})
+            </label>
+            <input
+              type="number"
+              min={0}
+              step="any"
+              required
+              value={svcPrice}
+              onChange={(e) => setSvcPrice(Number(e.target.value))}
+              className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-[11px] font-medium text-muted-fg">
+              Descripción (opcional)
+            </label>
+            <input
+              type="text"
+              value={svcDescription}
+              onChange={(e) => setSvcDescription(e.target.value)}
+              placeholder="Detalle breve del servicio"
+              className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+            />
+          </div>
+
+          <div className="sm:col-span-2 flex flex-wrap items-center gap-4 pt-1">
+            <select
+              value={svcCategory}
+              onChange={(e) =>
+                setSvcCategory(e.target.value as ServiceCategory)
+              }
+              className="rounded-lg border border-border bg-bg/50 px-2.5 py-1.5 text-xs text-fg focus:border-accent focus:outline-none"
+            >
+              <option value="main">Principal</option>
+              <option value="addon">Adicional</option>
+            </select>
+
+            {svcCategory === "addon" && (
+              <label className="inline-flex items-center gap-1.5 text-xs text-fg cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={svcAllowQty}
+                  onChange={(e) => setSvcAllowQty(e.target.checked)}
+                  className="rounded border-border"
+                />
+                Por cantidad
+              </label>
+            )}
+
+            <label className="inline-flex items-center gap-1.5 text-xs text-fg cursor-pointer">
+              <input
+                type="checkbox"
+                checked={svcActive}
+                onChange={(e) => setSvcActive(e.target.checked)}
+                className="rounded border-border"
+              />
+              Visible
+            </label>
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={cancelServiceEditor}
+            className="rounded-xl border border-border px-3.5 py-1.5 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={isPending}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50 cursor-pointer"
+          >
+            {isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            Guardar
+          </button>
+        </div>
+      </form>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col">
       <div className="h-1.5 w-full bg-gradient-to-r from-primary via-accent to-accent/70" />
@@ -472,7 +788,11 @@ export function AdminDashboard({
             {[
               { id: "agenda", label: "Agenda", icon: Calendar },
               { id: "services", label: "Servicios", icon: Scissors },
-              { id: "blocked", label: "Días bloqueados", icon: CalendarOff },
+              {
+                id: "schedule",
+                label: "Horarios y Bloqueos",
+                icon: CalendarOff,
+              },
               { id: "branding", label: "Marca y Tema", icon: Palette },
             ].map(({ id, label, icon: Icon }) => (
               <button
@@ -519,58 +839,36 @@ export function AdminDashboard({
           </div>
         )}
 
-        {/* ==================== TAB 1: AGENDA ==================== */}
+        {/* ==================== TAB 1: AGENDA (LIST + CALENDAR) ==================== */}
         {activeTab === "agenda" && (
           <section className="mt-8 space-y-6">
-            {/* Date Filter Controls */}
-            <div className="flex flex-col gap-4 rounded-3xl border border-border bg-surface p-5 shadow-xs sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex flex-wrap items-center gap-2">
+            {/* View Mode Toggle: Lista vs Calendario */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex rounded-2xl border border-accent/25 bg-surface p-1 shadow-xs">
                 <button
                   type="button"
-                  onClick={() => shiftDate(-1)}
-                  className="rounded-xl border border-border bg-bg/50 px-3 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
-                >
-                  ← Día anterior
-                </button>
-                <button
-                  type="button"
-                  onClick={() => loadAgenda(getLocalTodayISO(), "day")}
-                  className={`rounded-xl px-3.5 py-2 text-xs font-medium transition cursor-pointer ${
-                    viewMode === "day" && selectedDate === getLocalTodayISO()
-                      ? "bg-primary text-primary-fg"
-                      : "border border-border bg-bg/50 text-fg hover:bg-surface-muted"
+                  onClick={() => switchAgendaDisplay("list")}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium transition cursor-pointer ${
+                    agendaDisplay === "list"
+                      ? "bg-primary text-primary-fg shadow-xs"
+                      : "text-muted-fg hover:text-fg"
                   }`}
                 >
-                  Hoy
+                  <List className="h-3.5 w-3.5" />
+                  Vista Lista
                 </button>
                 <button
                   type="button"
-                  onClick={() => shiftDate(1)}
-                  className="rounded-xl border border-border bg-bg/50 px-3 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
-                >
-                  Día siguiente →
-                </button>
-                <button
-                  type="button"
-                  onClick={() => loadAgenda("ALL_UPCOMING", "upcoming")}
-                  className={`rounded-xl px-3.5 py-2 text-xs font-medium transition cursor-pointer ${
-                    viewMode === "upcoming"
-                      ? "bg-primary text-primary-fg"
-                      : "border border-border bg-bg/50 text-fg hover:bg-surface-muted"
+                  onClick={() => switchAgendaDisplay("calendar")}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium transition cursor-pointer ${
+                    agendaDisplay === "calendar"
+                      ? "bg-primary text-primary-fg shadow-xs"
+                      : "text-muted-fg hover:text-fg"
                   }`}
                 >
-                  Todas las próximas
+                  <CalendarDays className="h-3.5 w-3.5" />
+                  Vista Calendario
                 </button>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <label className="text-xs text-muted-fg">Ir a fecha:</label>
-                <input
-                  type="date"
-                  value={selectedDate}
-                  onChange={(e) => loadAgenda(e.target.value, "day")}
-                  className="rounded-xl border border-border bg-bg/50 px-3 py-2 text-xs font-medium text-fg focus:border-accent focus:outline-none"
-                />
               </div>
             </div>
 
@@ -595,7 +893,9 @@ export function AdminDashboard({
                 </p>
               </div>
               <div className="rounded-2xl border border-accent/35 bg-accent/10 p-4">
-                <p className="text-xs font-medium text-accent">Estimado activo</p>
+                <p className="text-xs font-medium text-accent">
+                  Estimado activo
+                </p>
                 <p className="mt-1 font-display text-2xl font-semibold text-fg">
                   {formatCurrency(
                     agendaStats.revenue,
@@ -606,148 +906,258 @@ export function AdminDashboard({
               </div>
             </div>
 
-            {/* Appointments List */}
-            <div>
-              <h2 className="mb-3 font-display text-2xl font-semibold text-fg capitalize">
-                {viewMode === "upcoming"
-                  ? "Próximas citas programadas"
-                  : formatDateSpanish(selectedDate)}
-              </h2>
-
-              {loadingAgenda ? (
-                <div className="flex items-center justify-center gap-2 rounded-3xl border border-border bg-surface py-14 text-sm text-muted-fg">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Cargando agenda...
-                </div>
-              ) : appointments.length === 0 ? (
-                <div className="rounded-3xl border border-border bg-surface p-12 text-center">
-                  <Calendar className="mx-auto h-9 w-9 text-muted-fg/60" />
-                  <p className="mt-3 text-sm font-medium text-fg">
-                    No hay citas registradas para esta vista.
-                  </p>
-                  <p className="mt-1 text-xs text-muted-fg">
-                    Usa el selector de fecha para revisar otros días.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {appointments.map((appt) => (
-                    <div
-                      key={appt.id}
-                      className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-surface p-5 shadow-xs lg:flex-row lg:items-center"
+            {agendaDisplay === "calendar" ? (
+              <AdminAgendaCalendar
+                granularity={calendarGranularity}
+                onGranularityChange={(g) => loadCalendarAgenda(g, selectedDate)}
+                anchorDate={selectedDate}
+                onNavigate={(nextDate) =>
+                  loadCalendarAgenda(calendarGranularity, nextDate)
+                }
+                appointments={calendarAppointments}
+                blockedDates={blockedDates}
+                settings={settings}
+                loading={loadingAgenda}
+                selectedAppointment={selectedCalAppt}
+                onSelectAppointment={setSelectedCalAppt}
+                updatingApptId={updatingApptId}
+                onStatusChange={handleStatusChange}
+              />
+            ) : (
+              <>
+                {/* List Date Filter Controls */}
+                <div className="flex flex-col gap-4 rounded-3xl border border-border bg-surface p-5 shadow-xs sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => shiftDate(-1)}
+                      className="rounded-xl border border-border bg-bg/50 px-3 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
                     >
-                      <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <span className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-2.5 py-1 text-xs font-semibold text-fg">
-                            <Clock className="h-3.5 w-3.5 text-accent" />
-                            {formatTime12h(appt.start_time)} –{" "}
-                            {formatTime12h(appt.end_time)}
-                          </span>
-                          {viewMode === "upcoming" && (
-                            <span className="text-xs font-medium text-muted-fg capitalize">
-                              {formatDateSpanish(appt.appointment_date)}
-                            </span>
-                          )}
-                          <StatusBadge status={appt.status} />
-                        </div>
+                      ← Día anterior
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => loadListAgenda(getLocalTodayISO(), "day")}
+                      className={`rounded-xl px-3.5 py-2 text-xs font-medium transition cursor-pointer ${
+                        listMode === "day" &&
+                        selectedDate === getLocalTodayISO()
+                          ? "bg-primary text-primary-fg"
+                          : "border border-border bg-bg/50 text-fg hover:bg-surface-muted"
+                      }`}
+                    >
+                      Hoy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => shiftDate(1)}
+                      className="rounded-xl border border-border bg-bg/50 px-3 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
+                    >
+                      Día siguiente →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => loadListAgenda("ALL_UPCOMING", "upcoming")}
+                      className={`rounded-xl px-3.5 py-2 text-xs font-medium transition cursor-pointer ${
+                        listMode === "upcoming"
+                          ? "bg-primary text-primary-fg"
+                          : "border border-border bg-bg/50 text-fg hover:bg-surface-muted"
+                      }`}
+                    >
+                      Todas las próximas
+                    </button>
+                  </div>
 
-                        <div className="flex flex-wrap items-baseline gap-2">
-                          <h3 className="text-base font-semibold text-fg">
-                            {appt.client_name}
-                          </h3>
-                          <span className="text-xs text-muted-fg">
-                            {appt.client_email}
-                          </span>
-                        </div>
-
-                        <p className="text-sm text-fg">
-                          <strong>{appt.main_service_name}</strong> ·{" "}
-                          {formatDuration(appt.total_duration_minutes)} ·{" "}
-                          <span className="font-semibold">
-                            {formatCurrency(
-                              Number(appt.total_price),
-                              settings.currency_code,
-                              settings.currency_locale
-                            )}
-                          </span>
-                        </p>
-
-                        {Array.isArray(appt.addons) && appt.addons.length > 0 && (
-                          <p className="text-xs text-muted-fg">
-                            Adicionales:{" "}
-                            {appt.addons
-                              .map((a) =>
-                                a.quantity > 1
-                                  ? `${a.name} × ${a.quantity}`
-                                  : a.name
-                              )
-                              .join(", ")}
-                          </p>
-                        )}
-
-                        {appt.notes && (
-                          <p className="text-xs italic text-muted-fg">
-                            Nota: “{appt.notes}”
-                          </p>
-                        )}
-                      </div>
-
-                      {/* Status Action Controls */}
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          disabled={
-                            updatingApptId === appt.id ||
-                            appt.status === "confirmed"
-                          }
-                          onClick={() =>
-                            handleStatusChange(appt.id, "confirmed")
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900 hover:bg-emerald-100 disabled:opacity-40 transition cursor-pointer"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                          Confirmar
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={
-                            updatingApptId === appt.id ||
-                            appt.status === "completed"
-                          }
-                          onClick={() =>
-                            handleStatusChange(appt.id, "completed")
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-40 transition cursor-pointer"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Completar
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={
-                            updatingApptId === appt.id ||
-                            appt.status === "cancelled"
-                          }
-                          onClick={() =>
-                            handleStatusChange(appt.id, "cancelled")
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
-                        >
-                          <XCircle className="h-3.5 w-3.5" />
-                          Cancelar
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs text-muted-fg">Ir a fecha:</label>
+                    <input
+                      type="date"
+                      value={selectedDate}
+                      onChange={(e) => loadListAgenda(e.target.value, "day")}
+                      className="rounded-xl border border-border bg-bg/50 px-3 py-2 text-xs font-medium text-fg focus:border-accent focus:outline-none"
+                    />
+                  </div>
                 </div>
-              )}
-            </div>
+
+                {/* Appointments List */}
+                <div>
+                  <h2 className="mb-3 font-display text-2xl font-semibold text-fg capitalize">
+                    {listMode === "upcoming"
+                      ? "Próximas citas programadas"
+                      : formatDateSpanish(selectedDate)}
+                  </h2>
+
+                  {loadingAgenda ? (
+                    <div className="flex items-center justify-center gap-2 rounded-3xl border border-border bg-surface py-14 text-sm text-muted-fg">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Cargando agenda...
+                    </div>
+                  ) : appointments.length === 0 ? (
+                    <div className="rounded-3xl border border-border bg-surface p-12 text-center">
+                      <Calendar className="mx-auto h-9 w-9 text-muted-fg/60" />
+                      <p className="mt-3 text-sm font-medium text-fg">
+                        No hay citas registradas para esta vista.
+                      </p>
+                      <p className="mt-1 text-xs text-muted-fg">
+                        Usa el selector de fecha o cambia a Vista Calendario para
+                        revisar la semana o el mes completo.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {appointments.map((appt) => (
+                        <div
+                          key={appt.id}
+                          className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-surface p-5 shadow-xs lg:flex-row lg:items-center"
+                        >
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <span className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-2.5 py-1 text-xs font-semibold text-fg">
+                                <Clock className="h-3.5 w-3.5 text-accent" />
+                                {formatTime12h(appt.start_time)} –{" "}
+                                {formatTime12h(appt.end_time)}
+                              </span>
+                              {listMode === "upcoming" && (
+                                <span className="text-xs font-medium text-muted-fg capitalize">
+                                  {formatDateSpanish(appt.appointment_date)}
+                                </span>
+                              )}
+                              <StatusBadge status={appt.status} />
+                              {appt.reminder_sent_at && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] text-muted-fg">
+                                  <Bell className="h-2.5 w-2.5 text-accent" />
+                                  Recordatorio enviado
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-baseline gap-2">
+                              <h3 className="text-base font-semibold text-fg">
+                                {appt.client_name}
+                              </h3>
+                              <span className="text-xs text-muted-fg">
+                                {appt.client_email}
+                              </span>
+                            </div>
+
+                            <p className="text-sm text-fg">
+                              <strong>{appt.main_service_name}</strong> ·{" "}
+                              {formatDuration(appt.total_duration_minutes)} ·{" "}
+                              <span className="font-semibold">
+                                {formatCurrency(
+                                  Number(appt.total_price),
+                                  settings.currency_code,
+                                  settings.currency_locale
+                                )}
+                              </span>
+                            </p>
+
+                            {Array.isArray(appt.addons) &&
+                              appt.addons.length > 0 && (
+                                <p className="text-xs text-muted-fg">
+                                  Adicionales:{" "}
+                                  {appt.addons
+                                    .map((a) =>
+                                      a.quantity > 1
+                                        ? `${a.name} × ${a.quantity}`
+                                        : a.name
+                                    )
+                                    .join(", ")}
+                                </p>
+                              )}
+
+                            {appt.notes && (
+                              <p className="text-xs italic text-muted-fg">
+                                Nota: “{appt.notes}”
+                              </p>
+                            )}
+                          </div>
+
+                          {/* Status Action Controls + Add to Calendar */}
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={
+                                updatingApptId === appt.id ||
+                                appt.status === "confirmed"
+                              }
+                              onClick={() =>
+                                handleStatusChange(appt.id, "confirmed")
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900 hover:bg-emerald-100 disabled:opacity-40 transition cursor-pointer"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              Confirmar
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={
+                                updatingApptId === appt.id ||
+                                appt.status === "completed"
+                              }
+                              onClick={() =>
+                                handleStatusChange(appt.id, "completed")
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-40 transition cursor-pointer"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Completar
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={
+                                updatingApptId === appt.id ||
+                                appt.status === "cancelled"
+                              }
+                              onClick={() =>
+                                handleStatusChange(appt.id, "cancelled")
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              Cancelar
+                            </button>
+
+                            {appt.status !== "cancelled" && (
+                              <AddToCalendarButton
+                                event={{
+                                  id: appt.id,
+                                  brandName: settings.brand_name,
+                                  appointmentDate: appt.appointment_date,
+                                  startTime: appt.start_time,
+                                  endTime: appt.end_time,
+                                  mainServiceName: appt.main_service_name,
+                                  addons: Array.isArray(appt.addons)
+                                    ? appt.addons
+                                    : [],
+                                  totalDurationMinutes:
+                                    appt.total_duration_minutes,
+                                  totalPrice: Number(appt.total_price),
+                                  currencyCode: settings.currency_code,
+                                  currencyLocale: settings.currency_locale,
+                                  clientName: appt.client_name,
+                                  clientEmail: appt.client_email,
+                                  notes: appt.notes,
+                                  timezone:
+                                    settings.studio_timezone ||
+                                    "America/Bogota",
+                                  perspective: "admin",
+                                }}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </section>
         )}
 
-        {/* ==================== TAB 2: SERVICES CRUD ==================== */}
+        {/* ==================== TAB 2: SERVICES INLINE CRUD ==================== */}
         {activeTab === "services" && (
           <section className="mt-8 space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -756,14 +1166,15 @@ export function AdminDashboard({
                   Catálogo de Servicios
                 </h2>
                 <p className="text-xs text-muted-fg">
-                  Los cambios se reflejan en tiempo real en el Panel de Reserva.
+                  Haz clic en el lápiz para editar directamente sobre la tarjeta
+                  del servicio.
                 </p>
               </div>
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => openCreateService("main")}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-xs font-medium text-primary-fg shadow-xs hover:opacity-90 transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 transition cursor-pointer"
                 >
                   <Plus className="h-4 w-4" />
                   Nuevo servicio
@@ -771,386 +1182,545 @@ export function AdminDashboard({
                 <button
                   type="button"
                   onClick={() => openCreateService("addon")}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-4 py-2 text-xs font-medium text-fg hover:bg-surface-muted transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-surface px-4 py-2 text-xs font-medium text-fg hover:bg-accent/10 transition cursor-pointer"
                 >
-                  <Plus className="h-4 w-4" />
+                  <Plus className="h-4 w-4 text-accent" />
                   Nuevo adicional
                 </button>
               </div>
             </div>
 
-            {/* Service Form Drawer / Card */}
-            {showServiceForm && (
-              <form
-                onSubmit={handleSaveService}
-                className="rounded-3xl border border-accent/60 bg-surface p-6 shadow-md space-y-4"
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="font-display text-xl font-semibold text-fg">
-                    {editingService
-                      ? `Editar: ${editingService.name}`
-                      : "Crear nuevo servicio"}
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setShowServiceForm(false)}
-                    className="rounded-full p-1.5 text-muted-fg hover:bg-surface-muted cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="sm:col-span-2">
-                    <label className="mb-1 block text-xs font-medium text-muted-fg">
-                      Nombre del servicio
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={svcName}
-                      onChange={(e) => setSvcName(e.target.value)}
-                      placeholder="Ej. Manicura Semipermanente"
-                      className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-muted-fg">
-                      Categoría
-                    </label>
-                    <select
-                      value={svcCategory}
-                      onChange={(e) =>
-                        setSvcCategory(e.target.value as ServiceCategory)
-                      }
-                      className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
-                    >
-                      <option value="main">Servicio principal</option>
-                      <option value="addon">Adicional / Diseño extra</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-muted-fg">
-                      Duración (minutos)
-                    </label>
-                    <input
-                      type="number"
-                      min={5}
-                      max={480}
-                      step={5}
-                      required
-                      value={svcDuration}
-                      onChange={(e) => setSvcDuration(Number(e.target.value))}
-                      className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-muted-fg">
-                      Precio ({settings.currency_code})
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="any"
-                      required
-                      value={svcPrice}
-                      onChange={(e) => setSvcPrice(Number(e.target.value))}
-                      className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-3">
-                    <label className="mb-1 block text-xs font-medium text-muted-fg">
-                      Descripción (opcional)
-                    </label>
-                    <input
-                      type="text"
-                      value={svcDescription}
-                      onChange={(e) => setSvcDescription(e.target.value)}
-                      placeholder="Breve detalle de lo que incluye"
-                      className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-6 pt-1">
-                  {svcCategory === "addon" && (
-                    <label className="inline-flex items-center gap-2 text-xs text-fg cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={svcAllowQty}
-                        onChange={(e) => setSvcAllowQty(e.target.checked)}
-                        className="rounded border-border"
-                      />
-                      Permitir seleccionar cantidad (ej. por cada uña)
-                    </label>
-                  )}
-
-                  <label className="inline-flex items-center gap-2 text-xs text-fg cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={svcActive}
-                      onChange={(e) => setSvcActive(e.target.checked)}
-                      className="rounded border-border"
-                    />
-                    Visible en el catálogo de clientas
-                  </label>
-                </div>
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowServiceForm(false)}
-                    className="rounded-xl border border-border px-4 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={isPending}
-                    className="inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-2 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                  >
-                    {isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    {editingService ? "Guardar cambios" : "Crear servicio"}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {/* Main Services Table */}
+            {/* Main Services */}
             <div className="space-y-3">
               <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-accent">
                 Servicios Principales ({mainServices.length})
               </h3>
               <div className="grid gap-3 sm:grid-cols-2">
-                {mainServices.map((service) => (
-                  <div
-                    key={service.id}
-                    className={`flex items-start justify-between gap-3 rounded-2xl border border-border bg-surface p-4 ${
-                      !service.is_active ? "opacity-60" : ""
-                    }`}
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <p className="font-semibold text-sm text-fg">
-                          {service.name}
-                        </p>
-                        {!service.is_active && (
-                          <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] text-muted-fg">
-                            Oculto
-                          </span>
+                {creatingCategory === "main" && renderInlineServiceEditor()}
+                {mainServices.map((service) =>
+                  editingServiceId === service.id ? (
+                    <div key={service.id}>
+                      {renderInlineServiceEditor(service)}
+                    </div>
+                  ) : (
+                    <div
+                      key={service.id}
+                      className={`flex items-start justify-between gap-3 rounded-2xl border border-border bg-surface p-4 transition hover:border-accent/50 ${
+                        !service.is_active ? "opacity-60" : ""
+                      }`}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <p className="font-semibold text-sm text-fg">
+                            {service.name}
+                          </p>
+                          {!service.is_active && (
+                            <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] text-muted-fg">
+                              Oculto
+                            </span>
+                          )}
+                        </div>
+                        {service.description && (
+                          <p className="text-xs text-muted-fg">
+                            {service.description}
+                          </p>
                         )}
+                        <p className="text-xs font-medium text-fg pt-1">
+                          {formatDuration(service.duration_minutes)} ·{" "}
+                          {formatCurrency(
+                            Number(service.price),
+                            settings.currency_code,
+                            settings.currency_locale
+                          )}
+                        </p>
                       </div>
-                      {service.description && (
-                        <p className="text-xs text-muted-fg">
-                          {service.description}
-                        </p>
-                      )}
-                      <p className="text-xs font-medium text-fg pt-1">
-                        {formatDuration(service.duration_minutes)} ·{" "}
-                        {formatCurrency(
-                          Number(service.price),
-                          settings.currency_code,
-                          settings.currency_locale
-                        )}
-                      </p>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openInlineEditService(service)}
+                          title="Editar aquí"
+                          className="rounded-lg p-2 text-muted-fg hover:bg-accent/10 hover:text-accent cursor-pointer"
+                        >
+                          <Edit3 className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteService(service)}
+                          title="Eliminar"
+                          className="rounded-lg p-2 text-muted-fg hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openEditService(service)}
-                        title="Editar"
-                        className="rounded-lg p-2 text-muted-fg hover:bg-surface-muted hover:text-fg cursor-pointer"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteService(service)}
-                        title="Eliminar"
-                        className="rounded-lg p-2 text-muted-fg hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  )
+                )}
               </div>
             </div>
 
-            {/* Add-ons Table */}
+            {/* Add-ons */}
             <div className="space-y-3 pt-2">
               <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-accent">
                 Adicionales y Diseños Extra ({addonServices.length})
               </h3>
               <div className="grid gap-3 sm:grid-cols-2">
-                {addonServices.map((service) => (
-                  <div
-                    key={service.id}
-                    className={`flex items-start justify-between gap-3 rounded-2xl border border-border bg-surface p-4 ${
-                      !service.is_active ? "opacity-60" : ""
-                    }`}
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <p className="font-semibold text-sm text-fg">
-                          {service.name}
+                {creatingCategory === "addon" && renderInlineServiceEditor()}
+                {addonServices.map((service) =>
+                  editingServiceId === service.id ? (
+                    <div key={service.id}>
+                      {renderInlineServiceEditor(service)}
+                    </div>
+                  ) : (
+                    <div
+                      key={service.id}
+                      className={`flex items-start justify-between gap-3 rounded-2xl border border-border bg-surface p-4 transition hover:border-accent/50 ${
+                        !service.is_active ? "opacity-60" : ""
+                      }`}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <p className="font-semibold text-sm text-fg">
+                            {service.name}
+                          </p>
+                          {service.allow_quantity && (
+                            <span className="rounded-full border border-border bg-bg px-2 py-0.5 text-[10px] text-muted-fg">
+                              Por cantidad
+                            </span>
+                          )}
+                          {!service.is_active && (
+                            <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] text-muted-fg">
+                              Oculto
+                            </span>
+                          )}
+                        </div>
+                        {service.description && (
+                          <p className="text-xs text-muted-fg">
+                            {service.description}
+                          </p>
+                        )}
+                        <p className="text-xs font-medium text-fg">
+                          +{formatDuration(service.duration_minutes)} ·{" "}
+                          {formatCurrency(
+                            Number(service.price),
+                            settings.currency_code,
+                            settings.currency_locale
+                          )}
                         </p>
-                        {service.allow_quantity && (
-                          <span className="rounded-full border border-border bg-bg px-2 py-0.5 text-[10px] text-muted-fg">
-                            Por cantidad
-                          </span>
-                        )}
                       </div>
-                      <p className="text-xs font-medium text-fg">
-                        +{formatDuration(service.duration_minutes)} ·{" "}
-                        {formatCurrency(
-                          Number(service.price),
-                          settings.currency_code,
-                          settings.currency_locale
-                        )}
-                      </p>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openInlineEditService(service)}
+                          title="Editar aquí"
+                          className="rounded-lg p-2 text-muted-fg hover:bg-accent/10 hover:text-accent cursor-pointer"
+                        >
+                          <Edit3 className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteService(service)}
+                          title="Eliminar"
+                          className="rounded-lg p-2 text-muted-fg hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openEditService(service)}
-                        title="Editar"
-                        className="rounded-lg p-2 text-muted-fg hover:bg-surface-muted hover:text-fg cursor-pointer"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteService(service)}
-                        title="Eliminar"
-                        className="rounded-lg p-2 text-muted-fg hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  )
+                )}
               </div>
             </div>
           </section>
         )}
 
-        {/* ==================== TAB 3: BLOCKED DATES ==================== */}
-        {activeTab === "blocked" && (
-          <section className="mt-8 grid gap-6 lg:grid-cols-12">
+        {/* ==================== TAB 3: SCHEDULE, WORKING DAYS, REMINDERS & BLOCKS ==================== */}
+        {activeTab === "schedule" && (
+          <section className="mt-8 space-y-6">
+            {/* Working Days + Work Hours + Automatic Reminders */}
             <form
-              onSubmit={handleAddBlockedDates}
-              className="rounded-3xl border border-border bg-surface p-6 shadow-xs space-y-4 lg:col-span-5 self-start"
+              onSubmit={handleSaveScheduleAndReminders}
+              className="rounded-3xl border border-accent/30 bg-surface p-6 shadow-xs space-y-6"
             >
-              <div>
-                <h2 className="font-display text-2xl font-semibold text-fg">
-                  Bloquear días sin servicio
-                </h2>
-                <p className="mt-1 text-xs text-muted-fg">
-                  Bloquea un día puntual o un rango de vacaciones. Las clientas
-                  verán esas fechas como no disponibles.
-                </p>
-              </div>
+              <div className="grid gap-6 lg:grid-cols-12">
+                {/* Left: Working Days & Hours */}
+                <div className="space-y-4 lg:col-span-6">
+                  <div>
+                    <h2 className="font-display text-2xl font-semibold text-fg">
+                      Días y Horario Laboral
+                    </h2>
+                    <p className="mt-1 text-xs text-muted-fg">
+                      Selecciona qué días de la semana atiendes y tu horario de
+                      servicio.
+                    </p>
+                  </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-muted-fg">
-                    Desde fecha
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={blockStart}
-                    onChange={(e) => {
-                      setBlockStart(e.target.value);
-                      if (blockEnd < e.target.value) setBlockEnd(e.target.value);
-                    }}
-                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
-                  />
+                  <div>
+                    <label className="mb-2 block text-xs font-medium text-muted-fg">
+                      Días que laboras
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      {WEEKDAYS_ES.map((w) => {
+                        const active = workingDays.includes(w.day);
+                        return (
+                          <button
+                            key={w.day}
+                            type="button"
+                            onClick={() => toggleWorkingDay(w.day)}
+                            className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+                              active
+                                ? "border-accent bg-accent text-accent-fg shadow-2xs"
+                                : "border-border bg-bg/50 text-muted-fg hover:border-accent/50 hover:text-fg"
+                            }`}
+                          >
+                            {w.short}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-muted-fg">
+                        Inicio jornada
+                      </label>
+                      <input
+                        type="time"
+                        value={workStart}
+                        onChange={(e) => setWorkStart(e.target.value)}
+                        className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-muted-fg">
+                        Fin jornada
+                      </label>
+                      <input
+                        type="time"
+                        value={workEnd}
+                        onChange={(e) => setWorkEnd(e.target.value)}
+                        className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-muted-fg">
+                        Intervalo bloques
+                      </label>
+                      <select
+                        value={slotInterval}
+                        onChange={(e) => setSlotInterval(Number(e.target.value))}
+                        className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
+                      >
+                        <option value={15}>Cada 15 min</option>
+                        <option value={30}>Cada 30 min</option>
+                        <option value={60}>Cada 60 min</option>
+                      </select>
+                    </div>
+                  </div>
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-muted-fg">
-                    Hasta fecha
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    min={blockStart}
-                    value={blockEnd}
-                    onChange={(e) => setBlockEnd(e.target.value)}
-                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
-                  />
+
+                {/* Right: Customizable Automatic Email Reminders */}
+                <div className="space-y-4 border-t border-border/70 pt-5 lg:col-span-6 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-2xl font-semibold text-fg flex items-center gap-2">
+                        <Bell className="h-5 w-5 text-accent" />
+                        Recordatorios por Correo
+                      </h2>
+                      <p className="mt-1 text-xs text-muted-fg">
+                        Envía un recordatorio automático a cada clienta antes de
+                        su cita programada.
+                      </p>
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-fg cursor-pointer shrink-0 pt-1">
+                      <input
+                        type="checkbox"
+                        checked={reminderEnabled}
+                        onChange={(e) => setReminderEnabled(e.target.checked)}
+                        className="h-4 w-4 accent-accent rounded"
+                      />
+                      {reminderEnabled ? "Activos" : "Pausados"}
+                    </label>
+                  </div>
+
+                  <div className={!reminderEnabled ? "opacity-50 pointer-events-none" : ""}>
+                    <label className="mb-2 block text-xs font-medium text-muted-fg">
+                      ¿Con cuántas horas de anticipación enviar el recordatorio?
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {REMINDER_PRESET_HOURS.map((preset) => (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          onClick={() => setReminderHours(preset.value)}
+                          className={`rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
+                            reminderHours === preset.value
+                              ? "border-accent bg-accent text-accent-fg"
+                              : "border-border bg-bg/50 text-fg hover:border-accent/60"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="mt-3 flex items-center gap-2.5">
+                      <label className="text-xs text-muted-fg">
+                        Personalizado (horas antes):
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={168}
+                        value={reminderHours}
+                        onChange={(e) =>
+                          setReminderHours(
+                            Math.max(1, Math.min(168, Number(e.target.value) || 1))
+                          )
+                        }
+                        className="w-24 rounded-xl border border-border bg-bg/50 px-3 py-1.5 text-sm font-semibold text-fg focus:border-accent focus:outline-none"
+                      />
+                      <span className="text-xs text-muted-fg">h (máx. 168 h)</span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-muted-fg">
-                  Motivo visible para clientas
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={blockReason}
-                  onChange={(e) => setBlockReason(e.target.value)}
-                  placeholder="Ej. Vacaciones, Festivo, Capacitación..."
-                  className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
-                />
-              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-4">
+                <button
+                  type="button"
+                  disabled={runningReminders}
+                  onClick={handleRunRemindersNow}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-accent/40 bg-accent/10 px-4 py-2.5 text-xs font-semibold text-accent hover:bg-accent hover:text-accent-fg transition disabled:opacity-50 cursor-pointer"
+                >
+                  {runningReminders ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Send className="h-3.5 w-3.5" />
+                  )}
+                  Enviar recordatorios pendientes ahora
+                </button>
 
-              <button
-                type="submit"
-                disabled={isPending}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-50 cursor-pointer"
-              >
-                {isPending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <CalendarOff className="h-4 w-4" />
-                )}
-                Bloquear fecha(s)
-              </button>
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  {isPending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  Guardar horarios y recordatorios
+                </button>
+              </div>
             </form>
 
-            <div className="rounded-3xl border border-border bg-surface p-6 shadow-xs lg:col-span-7">
-              <h3 className="font-display text-2xl font-semibold text-fg">
-                Fechas bloqueadas ({blockedDates.length})
-              </h3>
-              {blockedDates.length === 0 ? (
-                <p className="mt-4 text-sm text-muted-fg">
-                  No tienes días bloqueados actualmente. Todos los días están
-                  habilitados en el horario laboral.
-                </p>
-              ) : (
-                <div className="mt-4 divide-y divide-border/70">
-                  {blockedDates.map((item) => (
-                    <div
-                      key={item.id}
-                      className="flex items-center justify-between gap-3 py-3"
-                    >
-                      <div>
-                        <p className="text-sm font-medium text-fg capitalize">
-                          {formatDateSpanish(item.blocked_date)}
-                        </p>
-                        <p className="text-xs text-muted-fg">
-                          {item.blocked_date} · {item.reason}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveBlockedDate(item.id)}
-                        className="inline-flex items-center gap-1 rounded-full border border-border px-3 py-1.5 text-xs font-medium text-fg hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 transition cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Desbloquear
-                      </button>
-                    </div>
-                  ))}
+            {/* Block Full Days OR Hour Ranges */}
+            <div className="grid gap-6 lg:grid-cols-12">
+              <form
+                onSubmit={handleAddBlock}
+                className="rounded-3xl border border-border bg-surface p-6 shadow-xs space-y-4 lg:col-span-5 self-start"
+              >
+                <div>
+                  <h2 className="font-display text-2xl font-semibold text-fg">
+                    Bloquear días o rangos de horas
+                  </h2>
+                  <p className="mt-1 text-xs text-muted-fg">
+                    Bloquea vacaciones completas o franjas horarias específicas
+                    (almuerzo, diligencias, etc.).
+                  </p>
                 </div>
-              )}
+
+                {/* Toggle Full Day vs Hour Range */}
+                <div className="grid grid-cols-2 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBlockType("full_day");
+                      setBlockReason("Vacaciones");
+                    }}
+                    className={`rounded-lg py-2 transition cursor-pointer ${
+                      blockType === "full_day"
+                        ? "bg-accent text-accent-fg shadow-xs"
+                        : "text-muted-fg hover:text-fg"
+                    }`}
+                  >
+                    Día(s) completo(s)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBlockType("time_range");
+                      setBlockReason("Horario no disponible");
+                    }}
+                    className={`rounded-lg py-2 transition cursor-pointer ${
+                      blockType === "time_range"
+                        ? "bg-accent text-accent-fg shadow-xs"
+                        : "text-muted-fg hover:text-fg"
+                    }`}
+                  >
+                    Rango de horas
+                  </button>
+                </div>
+
+                {blockType === "full_day" ? (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-muted-fg">
+                        Desde fecha
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={blockStart}
+                        onChange={(e) => {
+                          setBlockStart(e.target.value);
+                          if (blockEnd < e.target.value)
+                            setBlockEnd(e.target.value);
+                        }}
+                        className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-muted-fg">
+                        Hasta fecha
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        min={blockStart}
+                        value={blockEnd}
+                        onChange={(e) => setBlockEnd(e.target.value)}
+                        className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-muted-fg">
+                        Fecha
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={blockStart}
+                        onChange={(e) => setBlockStart(e.target.value)}
+                        className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-muted-fg">
+                          Hora inicio
+                        </label>
+                        <input
+                          type="time"
+                          required
+                          value={blockTimeStart}
+                          onChange={(e) => setBlockTimeStart(e.target.value)}
+                          className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-muted-fg">
+                          Hora fin
+                        </label>
+                        <input
+                          type="time"
+                          required
+                          value={blockTimeEnd}
+                          onChange={(e) => setBlockTimeEnd(e.target.value)}
+                          className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-muted-fg">
+                    Motivo
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={blockReason}
+                    onChange={(e) => setBlockReason(e.target.value)}
+                    placeholder={
+                      blockType === "full_day"
+                        ? "Ej. Vacaciones, Festivo..."
+                        : "Ej. Almuerzo, Cita médica..."
+                    }
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  {isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <CalendarOff className="h-4 w-4" />
+                  )}
+                  {blockType === "full_day"
+                    ? "Bloquear día(s)"
+                    : "Bloquear rango de horas"}
+                </button>
+              </form>
+
+              <div className="rounded-3xl border border-border bg-surface p-6 shadow-xs lg:col-span-7">
+                <h3 className="font-display text-2xl font-semibold text-fg">
+                  Bloqueos activos ({blockedDates.length})
+                </h3>
+                {blockedDates.length === 0 ? (
+                  <p className="mt-4 text-sm text-muted-fg">
+                    No tienes bloqueos configurados actualmente.
+                  </p>
+                ) : (
+                  <div className="mt-4 divide-y divide-border/70">
+                    {blockedDates.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-3 py-3"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-medium text-fg capitalize">
+                              {formatDateSpanish(item.blocked_date)}
+                            </p>
+                            {item.start_time && item.end_time ? (
+                              <span className="rounded-full border border-accent/35 bg-accent/10 px-2.5 py-0.5 text-[11px] font-semibold text-accent">
+                                {formatTime12h(item.start_time)} –{" "}
+                                {formatTime12h(item.end_time)}
+                              </span>
+                            ) : (
+                              <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-900">
+                                Todo el día
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-fg">
+                            {item.blocked_date} · {item.reason}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveBlockedDate(item.id)}
+                          className="inline-flex items-center gap-1 rounded-full border border-border px-3 py-1.5 text-xs font-medium text-fg hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 transition cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Desbloquear
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </section>
         )}
@@ -1274,45 +1844,6 @@ export function AdminDashboard({
                     />
                   </div>
                 </div>
-
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-muted-fg">
-                      Inicio jornada
-                    </label>
-                    <input
-                      type="time"
-                      value={workStart}
-                      onChange={(e) => setWorkStart(e.target.value)}
-                      className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-muted-fg">
-                      Fin jornada
-                    </label>
-                    <input
-                      type="time"
-                      value={workEnd}
-                      onChange={(e) => setWorkEnd(e.target.value)}
-                      className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-muted-fg">
-                      Intervalo bloques
-                    </label>
-                    <select
-                      value={slotInterval}
-                      onChange={(e) => setSlotInterval(Number(e.target.value))}
-                      className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
-                    >
-                      <option value={15}>Cada 15 min</option>
-                      <option value={30}>Cada 30 min</option>
-                      <option value={60}>Cada 60 min</option>
-                    </select>
-                  </div>
-                </div>
               </div>
 
               {/* Visual Theme Selector */}
@@ -1348,7 +1879,7 @@ export function AdminDashboard({
                         }}
                         className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
                           selected
-                            ? "border-primary bg-surface-muted/80 ring-2 ring-primary/15"
+                            ? "border-accent bg-accent/10 ring-2 ring-accent/20"
                             : "border-border bg-bg/30 hover:bg-surface-muted/40"
                         }`}
                       >
@@ -1456,7 +1987,7 @@ export function AdminDashboard({
               <button
                 type="submit"
                 disabled={isPending}
-                className="inline-flex items-center gap-2 rounded-xl bg-primary px-6 py-3 text-sm font-medium text-primary-fg shadow-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-2 rounded-xl bg-accent px-6 py-3 text-sm font-semibold text-accent-fg shadow-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
                 {isPending ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
