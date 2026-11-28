@@ -1,13 +1,15 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   Ban,
+  CalendarDays,
   Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Filter,
   Loader2,
   RefreshCw,
   X,
@@ -48,12 +50,60 @@ interface AdminAgendaCalendarProps {
   onReschedule: (appt: Appointment) => void;
 }
 
-const STATUS_PILL_CLASSES: Record<AppointmentStatus, string> = {
-  pending: "border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100",
-  confirmed: "border-emerald-300 bg-emerald-50 text-emerald-950 hover:bg-emerald-100",
-  completed: "border-sky-300 bg-sky-50 text-sky-950 hover:bg-sky-100",
-  cancelled: "border-rose-200 bg-rose-50/70 text-rose-800 line-through opacity-70 hover:opacity-100",
+const ALL_STATUSES: AppointmentStatus[] = [
+  "pending",
+  "confirmed",
+  "completed",
+  "cancelled",
+];
+
+const STATUS_META: Record<
+  AppointmentStatus,
+  {
+    label: string;
+    dotClass: string;
+    pillClass: string;
+    activeFilterClass: string;
+  }
+> = {
+  pending: {
+    label: "Pendiente",
+    dotClass: "bg-amber-500",
+    pillClass: "border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100",
+    activeFilterClass: "border-amber-400 bg-amber-50 text-amber-950 shadow-2xs",
+  },
+  confirmed: {
+    label: "Confirmada",
+    dotClass: "bg-emerald-500",
+    pillClass:
+      "border-emerald-300 bg-emerald-50 text-emerald-950 hover:bg-emerald-100",
+    activeFilterClass:
+      "border-emerald-400 bg-emerald-50 text-emerald-950 shadow-2xs",
+  },
+  completed: {
+    label: "Completada",
+    dotClass: "bg-sky-500",
+    pillClass: "border-sky-300 bg-sky-50 text-sky-950 hover:bg-sky-100",
+    activeFilterClass: "border-sky-400 bg-sky-50 text-sky-950 shadow-2xs",
+  },
+  cancelled: {
+    label: "Cancelada",
+    dotClass: "bg-rose-400",
+    pillClass:
+      "border-rose-200 bg-rose-50/75 text-rose-800 line-through opacity-75 hover:opacity-100",
+    activeFilterClass: "border-rose-300 bg-rose-50 text-rose-900 shadow-2xs",
+  },
 };
+
+const WEEKDAY_HEADERS = [
+  { short: "L", label: "Lun" },
+  { short: "M", label: "Mar" },
+  { short: "X", label: "Mié" },
+  { short: "J", label: "Jue" },
+  { short: "V", label: "Vie" },
+  { short: "S", label: "Sáb" },
+  { short: "D", label: "Dom" },
+];
 
 function parseISO(iso: string): Date {
   const [y, m, d] = iso.split("-").map(Number);
@@ -150,16 +200,52 @@ export function AdminAgendaCalendar({
   onReschedule,
 }: AdminAgendaCalendarProps) {
   const today = getLocalTodayISO();
+  const [activeStatuses, setActiveStatuses] =
+    useState<AppointmentStatus[]>(ALL_STATUSES);
+  const [selectedMonthDate, setSelectedMonthDate] = useState<string>(anchorDate);
+
+  const isAllStatusesActive = activeStatuses.length === ALL_STATUSES.length;
+
+  function toggleStatusFilter(status: AppointmentStatus) {
+    setActiveStatuses((prev) => {
+      if (prev.length === ALL_STATUSES.length) {
+        return [status];
+      }
+      if (prev.includes(status)) {
+        const next = prev.filter((s) => s !== status);
+        return next.length === 0 ? ALL_STATUSES : next;
+      }
+      return [...prev, status];
+    });
+  }
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<AppointmentStatus, number> = {
+      pending: 0,
+      confirmed: 0,
+      completed: 0,
+      cancelled: 0,
+    };
+    for (const appt of appointments) {
+      counts[appt.status] = (counts[appt.status] ?? 0) + 1;
+    }
+    return counts;
+  }, [appointments]);
+
+  const filteredAppointments = useMemo(
+    () => appointments.filter((appt) => activeStatuses.includes(appt.status)),
+    [appointments, activeStatuses]
+  );
 
   const appointmentsByDate = useMemo(() => {
     const map = new Map<string, Appointment[]>();
-    for (const appt of appointments) {
+    for (const appt of filteredAppointments) {
       const list = map.get(appt.appointment_date) ?? [];
       list.push(appt);
       map.set(appt.appointment_date, list);
     }
     return map;
-  }, [appointments]);
+  }, [filteredAppointments]);
 
   const blockedByDate = useMemo(() => {
     const map = new Map<string, BlockedDate[]>();
@@ -173,6 +259,13 @@ export function AdminAgendaCalendar({
 
   const weekDates = useMemo(() => getWeekDates(anchorDate), [anchorDate]);
   const monthGrid = useMemo(() => getMonthGridDates(anchorDate), [anchorDate]);
+
+  // Keep selectedMonthDate inside the visible month grid
+  const effectiveMonthDate = useMemo(() => {
+    if (monthGrid.dates.includes(selectedMonthDate)) return selectedMonthDate;
+    if (monthGrid.dates.includes(today)) return today;
+    return anchorDate;
+  }, [monthGrid.dates, selectedMonthDate, today, anchorDate]);
 
   const headerTitle = useMemo(() => {
     if (granularity === "day") {
@@ -223,63 +316,119 @@ export function AdminAgendaCalendar({
   const dayHourBlocks = dayBlocks.filter((b) => b.start_time && b.end_time);
   const dayIsWorking = isWorkingDay(anchorDate, settings.working_days);
 
+  const selectedMonthAppts = appointmentsByDate.get(effectiveMonthDate) ?? [];
+  const selectedMonthBlocks = blockedByDate.get(effectiveMonthDate) ?? [];
+
   const HOUR_ROW_PX = 68;
 
   return (
     <div className="space-y-4">
-      {/* Calendar Header Toolbar */}
-      <div className="flex flex-col gap-3 rounded-3xl border border-border bg-surface p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => stepPeriod(-1)}
-            aria-label="Anterior"
-            className="rounded-xl border border-border bg-bg/50 p-2 text-fg hover:bg-surface-muted cursor-pointer"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate(today)}
-            className="rounded-xl border border-border bg-bg/50 px-3 py-1.5 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
-          >
-            Hoy
-          </button>
-          <button
-            type="button"
-            onClick={() => stepPeriod(1)}
-            aria-label="Siguiente"
-            className="rounded-xl border border-border bg-bg/50 p-2 text-fg hover:bg-surface-muted cursor-pointer"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-          <h2 className="ml-1 font-display text-xl font-semibold text-fg capitalize sm:text-2xl">
-            {headerTitle}
-          </h2>
+      {/* Calendar Header Toolbar + Status Legend / Filter */}
+      <div className="rounded-3xl border border-border bg-surface p-3.5 sm:p-4 shadow-xs space-y-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => stepPeriod(-1)}
+              aria-label="Anterior"
+              className="rounded-xl border border-border bg-bg/50 p-2 text-fg hover:bg-surface-muted cursor-pointer"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onNavigate(today);
+                setSelectedMonthDate(today);
+              }}
+              className="rounded-xl border border-border bg-bg/50 px-3 py-1.5 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
+            >
+              Hoy
+            </button>
+            <button
+              type="button"
+              onClick={() => stepPeriod(1)}
+              aria-label="Siguiente"
+              className="rounded-xl border border-border bg-bg/50 p-2 text-fg hover:bg-surface-muted cursor-pointer"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+            <h2 className="ml-1 font-display text-lg font-semibold text-fg capitalize sm:text-2xl">
+              {headerTitle}
+            </h2>
+          </div>
+
+          {/* Granularity Switcher: Día | Semana | Mes */}
+          <div className="grid grid-cols-3 w-full sm:w-auto sm:inline-flex rounded-xl border border-accent/25 bg-surface-muted p-1">
+            {(
+              [
+                { id: "day", label: "Día" },
+                { id: "week", label: "Semana" },
+                { id: "month", label: "Mes" },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onGranularityChange(item.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                  granularity === item.id
+                    ? "bg-accent text-accent-fg shadow-xs"
+                    : "text-muted-fg hover:text-fg"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        {/* Granularity Switcher: Día | Semana | Mes */}
-        <div className="inline-flex rounded-xl border border-accent/25 bg-surface-muted p-1 self-start sm:self-auto">
-          {(
-            [
-              { id: "day", label: "Día" },
-              { id: "week", label: "Semana" },
-              { id: "month", label: "Mes" },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onGranularityChange(item.id)}
-              className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
-                granularity === item.id
-                  ? "bg-accent text-accent-fg shadow-xs"
-                  : "text-muted-fg hover:text-fg"
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+        {/* Interactive Status Legend & Filter */}
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-3">
+          <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-medium text-muted-fg">
+            <Filter className="h-3 w-3 text-accent" />
+            Estados:
+          </span>
+
+          <button
+            type="button"
+            onClick={() => setActiveStatuses(ALL_STATUSES)}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+              isAllStatusesActive
+                ? "border-primary bg-primary text-primary-fg shadow-2xs"
+                : "border-border bg-bg/50 text-muted-fg hover:text-fg"
+            }`}
+          >
+            <span>Todas</span>
+            <span className="opacity-80">({appointments.length})</span>
+          </button>
+
+          {ALL_STATUSES.map((status) => {
+            const meta = STATUS_META[status];
+            const isSelected = activeStatuses.includes(status);
+            const isFocused = !isAllStatusesActive && isSelected;
+            return (
+              <button
+                key={status}
+                type="button"
+                onClick={() => toggleStatusFilter(status)}
+                aria-pressed={isSelected}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                  isSelected
+                    ? isFocused
+                      ? `${meta.activeFilterClass} ring-1 ring-current/25`
+                      : meta.activeFilterClass
+                    : "border-border/70 bg-bg/30 text-muted-fg/65 opacity-60 hover:opacity-100"
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full shrink-0 ${meta.dotClass}`}
+                />
+                <span>{meta.label}</span>
+                <span className="opacity-75">({statusCounts[status]})</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -309,7 +458,7 @@ export function AdminAgendaCalendar({
 
               <div className="relative overflow-x-auto">
                 <div
-                  className="relative min-w-[320px]"
+                  className="relative min-w-[300px]"
                   style={{
                     height: `${dayHours.hours.length * HOUR_ROW_PX}px`,
                   }}
@@ -324,7 +473,7 @@ export function AdminAgendaCalendar({
                         height: `${HOUR_ROW_PX}px`,
                       }}
                     >
-                      <span className="w-20 shrink-0 -mt-2.5 pr-3 text-right text-[11px] font-medium text-muted-fg">
+                      <span className="w-16 sm:w-20 shrink-0 -mt-2.5 pr-2 sm:pr-3 text-right text-[11px] font-medium text-muted-fg">
                         {formatTime12h(`${String(hour).padStart(2, "0")}:00:00`)}
                       </span>
                       <div className="flex-1 h-full border-l border-border/60" />
@@ -344,7 +493,7 @@ export function AdminAgendaCalendar({
                     return (
                       <div
                         key={block.id}
-                        className="absolute left-22 right-2 rounded-xl border border-dashed border-amber-400 bg-amber-50/85 px-3 py-1.5 text-xs text-amber-900"
+                        className="absolute left-18 sm:left-22 right-2 rounded-xl border border-dashed border-amber-400 bg-amber-50/85 px-3 py-1.5 text-xs text-amber-900"
                         style={{ top: `${topPx}px`, height: `${heightPx}px` }}
                       >
                         <span className="font-semibold">
@@ -375,8 +524,8 @@ export function AdminAgendaCalendar({
                         type="button"
                         onClick={() => onSelectAppointment(appt)}
                         style={{ top: `${topPx + 2}px`, height: `${heightPx}px` }}
-                        className={`absolute left-22 right-2 z-10 flex flex-col justify-center overflow-hidden rounded-xl border px-3 py-1.5 text-left transition cursor-pointer ${
-                          STATUS_PILL_CLASSES[appt.status]
+                        className={`absolute left-18 sm:left-22 right-2 z-10 flex flex-col justify-center overflow-hidden rounded-xl border px-3 py-1.5 text-left transition cursor-pointer ${
+                          STATUS_META[appt.status].pillClass
                         } ${isSelected ? "ring-2 ring-accent shadow-md" : "shadow-2xs"}`}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -406,7 +555,7 @@ export function AdminAgendaCalendar({
           {/* ==================== WEEK VIEW ==================== */}
           {granularity === "week" && (
             <div className="overflow-x-auto rounded-3xl border border-border bg-surface shadow-xs">
-              <div className="grid min-w-[760px] grid-cols-7 divide-x divide-border/70">
+              <div className="grid min-w-[700px] grid-cols-7 divide-x divide-border/70">
                 {weekDates.map((iso) => {
                   const dt = parseISO(iso);
                   const dayLabel = new Intl.DateTimeFormat("es-CO", {
@@ -423,7 +572,7 @@ export function AdminAgendaCalendar({
                   return (
                     <div
                       key={iso}
-                      className={`flex min-h-[260px] flex-col ${
+                      className={`flex min-h-[240px] flex-col ${
                         !working || fullBlock ? "bg-surface-muted/45" : ""
                       }`}
                     >
@@ -442,9 +591,7 @@ export function AdminAgendaCalendar({
                         </p>
                         <p
                           className={`mx-auto mt-1 flex h-7 w-7 items-center justify-center rounded-full text-sm font-semibold ${
-                            isToday
-                              ? "bg-accent text-accent-fg"
-                              : "text-fg"
+                            isToday ? "bg-accent text-accent-fg" : "text-fg"
                           }`}
                         >
                           {dayNum}
@@ -477,7 +624,7 @@ export function AdminAgendaCalendar({
                             type="button"
                             onClick={() => onSelectAppointment(appt)}
                             className={`w-full rounded-xl border p-2 text-left transition cursor-pointer ${
-                              STATUS_PILL_CLASSES[appt.status]
+                              STATUS_META[appt.status].pillClass
                             } ${
                               selectedAppointment?.id === appt.id
                                 ? "ring-2 ring-accent"
@@ -503,18 +650,17 @@ export function AdminAgendaCalendar({
             </div>
           )}
 
-          {/* ==================== MONTH VIEW ==================== */}
+          {/* ==================== MONTH VIEW (100% FIT ON MOBILE & DESKTOP) ==================== */}
           {granularity === "month" && (
-            <div className="overflow-x-auto rounded-3xl border border-border bg-surface shadow-xs">
-              <div className="min-w-[680px]">
+            <div className="space-y-3">
+              <div className="w-full overflow-hidden rounded-3xl border border-border bg-surface shadow-xs">
                 <div className="grid grid-cols-7 border-b border-border/70 bg-surface-muted/50 text-center text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
-                  {["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"].map(
-                    (label) => (
-                      <div key={label} className="py-2.5">
-                        {label}
-                      </div>
-                    )
-                  )}
+                  {WEEKDAY_HEADERS.map((item) => (
+                    <div key={item.label} className="py-2 sm:py-2.5">
+                      <span className="sm:hidden">{item.short}</span>
+                      <span className="hidden sm:inline">{item.label}</span>
+                    </div>
+                  ))}
                 </div>
 
                 <div className="grid grid-cols-7 divide-x divide-y divide-border/60">
@@ -522,6 +668,7 @@ export function AdminAgendaCalendar({
                     const dt = parseISO(iso);
                     const inMonth = dt.getMonth() === monthGrid.monthIndex;
                     const isToday = iso === today;
+                    const isSelectedDay = iso === effectiveMonthDate;
                     const working = isWorkingDay(iso, settings.working_days);
                     const blocks = blockedByDate.get(iso) ?? [];
                     const fullBlock = blocks.find(
@@ -532,24 +679,34 @@ export function AdminAgendaCalendar({
                     return (
                       <div
                         key={iso}
-                        className={`min-h-[112px] p-2 transition ${
-                          !inMonth
+                        onClick={() => setSelectedMonthDate(iso)}
+                        className={`min-w-0 min-h-[56px] p-1 sm:min-h-[96px] sm:p-1.5 lg:min-h-[106px] lg:p-2 transition cursor-pointer ${
+                          isSelectedDay
+                            ? "bg-accent/10 ring-2 ring-inset ring-accent/70 sm:ring-1"
+                            : !inMonth
                             ? "bg-surface-muted/35 opacity-55"
                             : !working || fullBlock
                             ? "bg-surface-muted/40"
-                            : ""
+                            : "hover:bg-bg/50"
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1">
+                        {/* Day Number Row */}
+                        <div className="flex items-center justify-center sm:justify-between gap-1">
                           <button
                             type="button"
-                            onClick={() => {
-                              onNavigate(iso);
-                              onGranularityChange("day");
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedMonthDate(iso);
+                              if (window.innerWidth >= 640) {
+                                onNavigate(iso);
+                                onGranularityChange("day");
+                              }
                             }}
-                            className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold transition cursor-pointer ${
+                            className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] sm:text-xs font-semibold transition cursor-pointer ${
                               isToday
                                 ? "bg-accent text-accent-fg"
+                                : isSelectedDay
+                                ? "bg-primary text-primary-fg sm:bg-transparent sm:text-fg"
                                 : "text-fg hover:bg-accent/15"
                             }`}
                           >
@@ -557,41 +714,70 @@ export function AdminAgendaCalendar({
                           </button>
 
                           {appts.length > 0 && (
-                            <span className="rounded-full bg-accent/12 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                            <span className="hidden sm:inline-flex rounded-full bg-accent/12 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
                               {appts.length}
                             </span>
                           )}
                         </div>
 
-                        <div className="mt-1.5 space-y-1">
+                        {/* Mobile Compact View: Status Dots */}
+                        <div className="mt-1.5 flex sm:hidden flex-wrap items-center justify-center gap-0.5 px-0.5">
                           {fullBlock && (
-                            <p className="truncate rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-900">
+                            <span
+                              title={`Bloqueado: ${fullBlock.reason}`}
+                              className="h-1.5 w-3 rounded-full bg-amber-400"
+                            />
+                          )}
+                          {appts.slice(0, 4).map((appt) => (
+                            <span
+                              key={appt.id}
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                STATUS_META[appt.status].dotClass
+                              }`}
+                            />
+                          ))}
+                          {appts.length > 4 && (
+                            <span className="text-[9px] font-bold leading-none text-accent">
+                              +{appts.length - 4}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Desktop Compact Pills */}
+                        <div className="mt-1 hidden sm:block space-y-1 min-w-0">
+                          {fullBlock && (
+                            <p className="truncate rounded bg-amber-100 px-1 py-0.5 text-[10px] font-medium text-amber-900">
                               Bloq: {fullBlock.reason}
                             </p>
                           )}
-                          {appts.slice(0, 3).map((appt) => (
+                          {appts.slice(0, 2).map((appt) => (
                             <button
                               key={appt.id}
                               type="button"
-                              onClick={() => onSelectAppointment(appt)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedMonthDate(iso);
+                                onSelectAppointment(appt);
+                              }}
                               className={`block w-full truncate rounded-md border px-1.5 py-0.5 text-left text-[10px] font-medium transition cursor-pointer ${
-                                STATUS_PILL_CLASSES[appt.status]
+                                STATUS_META[appt.status].pillClass
                               }`}
                             >
                               {formatTime12h(appt.start_time).replace(" ", "")}{" "}
                               {appt.client_name}
                             </button>
                           ))}
-                          {appts.length > 3 && (
+                          {appts.length > 2 && (
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 onNavigate(iso);
                                 onGranularityChange("day");
                               }}
                               className="block w-full text-left text-[10px] font-semibold text-accent hover:underline cursor-pointer"
                             >
-                              +{appts.length - 3} más...
+                              +{appts.length - 2} más
                             </button>
                           )}
                         </div>
@@ -599,6 +785,95 @@ export function AdminAgendaCalendar({
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Mobile / Quick Selected Day Summary Card */}
+              <div className="rounded-3xl border border-border bg-surface p-4 shadow-xs space-y-3 sm:hidden">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-accent">
+                      Citas del día seleccionado
+                    </p>
+                    <p className="truncate text-sm font-semibold capitalize text-fg">
+                      {formatDateSpanish(effectiveMonthDate)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNavigate(effectiveMonthDate);
+                      onGranularityChange("day");
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-border bg-bg/60 px-2.5 py-1.5 text-[11px] font-medium text-fg hover:bg-surface-muted cursor-pointer"
+                  >
+                    <CalendarDays className="h-3.5 w-3.5 text-accent" />
+                    Ver horas
+                  </button>
+                </div>
+
+                {selectedMonthBlocks.length > 0 && (
+                  <div className="space-y-1">
+                    {selectedMonthBlocks.map((b) => (
+                      <p
+                        key={b.id}
+                        className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-950"
+                      >
+                        Bloqueado
+                        {b.start_time && b.end_time
+                          ? ` (${formatTime12h(b.start_time)} – ${formatTime12h(
+                              b.end_time
+                            )})`
+                          : " (día completo)"}
+                        : {b.reason}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                {selectedMonthAppts.length === 0 ? (
+                  <p className="rounded-2xl border border-dashed border-border py-4 text-center text-xs text-muted-fg">
+                    No hay citas{" "}
+                    {!isAllStatusesActive ? "con el filtro actual " : ""}para
+                    este día.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {selectedMonthAppts.map((appt) => (
+                      <button
+                        key={appt.id}
+                        type="button"
+                        onClick={() => onSelectAppointment(appt)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 text-left transition cursor-pointer ${
+                          STATUS_META[appt.status].pillClass
+                        } ${
+                          selectedAppointment?.id === appt.id
+                            ? "ring-2 ring-accent"
+                            : ""
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold">
+                            {formatTime12h(appt.start_time)} –{" "}
+                            {formatTime12h(appt.end_time)}
+                          </p>
+                          <p className="truncate text-xs font-semibold">
+                            {appt.client_name}
+                          </p>
+                          <p className="truncate text-[11px] opacity-80">
+                            {appt.main_service_name}
+                          </p>
+                        </div>
+                        <span className="shrink-0 text-xs font-semibold">
+                          {formatCurrency(
+                            Number(appt.total_price),
+                            settings.currency_code,
+                            settings.currency_locale
+                          )}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}

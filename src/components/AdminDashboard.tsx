@@ -943,16 +943,13 @@ export function AdminDashboard({
       </header>
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-5 sm:px-6 sm:py-8">
-        {/* Heading + Responsive Navigation */}
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <p className="hidden sm:block text-xs font-semibold uppercase tracking-[0.2em] text-accent">
+        {/* Responsive Navigation */}
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="hidden md:block">
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-accent">
               Panel Administrativo
             </p>
-            <h1 className="font-display text-2xl font-semibold text-fg sm:mt-1 sm:text-4xl">
-              {settings.brand_name}
-            </h1>
-            <p className="hidden sm:block mt-1 text-xs text-muted-fg">
+            <p className="mt-0.5 text-xs text-muted-fg">
               Sesión iniciada como {profile.email}
             </p>
           </div>

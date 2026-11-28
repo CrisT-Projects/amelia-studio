@@ -7,6 +7,10 @@ export async function GET(request: Request) {
   const code = searchParams.get("code");
   const tokenHash = searchParams.get("token_hash");
   const type = searchParams.get("type") as EmailOtpType | null;
+  const next = searchParams.get("next");
+
+  const safeNext =
+    next && next.startsWith("/") && !next.startsWith("//") ? next : null;
 
   const supabase = await createClient();
 
@@ -29,6 +33,11 @@ export async function GET(request: Request) {
     }
   }
 
+  // Password recovery links go directly to the reset password page
+  if (type === "recovery" || safeNext === "/actualizar-contrasena") {
+    return NextResponse.redirect(`${origin}/actualizar-contrasena`);
+  }
+
   // Intelligent role-based redirect after session is active
   const {
     data: { user },
@@ -44,6 +53,7 @@ export async function GET(request: Request) {
     .eq("id", user.id)
     .maybeSingle();
 
-  const destination = profile?.role === "admin" ? "/admin" : "/reservar";
+  const destination =
+    safeNext || (profile?.role === "admin" ? "/admin" : "/reservar");
   return NextResponse.redirect(`${origin}${destination}`);
 }

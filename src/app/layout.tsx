@@ -3,6 +3,7 @@ import type { CSSProperties } from "react";
 import { getSiteSettings } from "@/lib/queries";
 import { resolveThemeVariables } from "@/lib/themes";
 import { VisitTracker } from "@/components/VisitTracker";
+import { SessionPersistenceGuard } from "@/components/SessionPersistenceGuard";
 import "./globals.css";
 
 export const dynamic = "force-dynamic";
@@ -38,6 +39,7 @@ export default async function RootLayout({
         />
       </head>
       <body className="min-h-screen bg-bg text-fg antialiased selection:bg-accent/25">
+        <SessionPersistenceGuard />
         <VisitTracker />
         {children}
       </body>

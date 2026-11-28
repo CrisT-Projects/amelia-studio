@@ -27,6 +27,8 @@ export default async function LoginPage({
       ? "signup"
       : params.mode === "magic"
       ? "magic"
+      : params.mode === "forgot"
+      ? "forgot"
       : "signin";
 
   return (
