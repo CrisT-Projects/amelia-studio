@@ -42,7 +42,7 @@ export function BrandMark({
           {settings.brand_name}
         </p>
         {showTagline && settings.brand_tagline && (
-          <p className="mt-1 text-xs text-muted-fg truncate">
+          <p className="mt-1 hidden text-xs text-muted-fg truncate sm:block">
             {settings.brand_tagline}
           </p>
         )}

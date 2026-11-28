@@ -1,24 +1,28 @@
 "use client";
 
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import {
-  Calendar,
-  Clock,
-  Sparkles,
-  CheckCircle2,
   AlertCircle,
-  Plus,
-  Minus,
-  History,
-  LogOut,
-  Loader2,
   Ban,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  History,
+  Loader2,
+  LogOut,
+  Menu,
+  Minus,
+  Plus,
+  RefreshCw,
   ShieldCheck,
+  Sparkles,
+  X,
   XCircle,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
+  addDaysToISO,
   computeAvailableSlots,
   formatDateSpanish,
   formatTime12h,
@@ -60,7 +64,12 @@ export function ClientBookingPanel({
   initialBlockedDates,
   initialAppointments,
 }: ClientBookingPanelProps) {
+  const isAdminUser = profile.role === "admin";
   const [activeTab, setActiveTab] = useState<"book" | "history">(initialTab);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement>(null);
+  const slotsSectionRef = useRef<HTMLElement>(null);
+
   const [services, setServices] = useState<Service[]>(initialServices);
   const [blockedDates, setBlockedDates] = useState<BlockedDate[]>(initialBlockedDates);
   const [appointments, setAppointments] = useState<Appointment[]>(initialAppointments);
@@ -83,6 +92,7 @@ export function ClientBookingPanel({
   const [loadingSlots, setLoadingSlots] = useState<boolean>(false);
   const [selectedStartTime, setSelectedStartTime] = useState<string>("");
   const [notes, setNotes] = useState<string>("");
+  const [reschedulingLabel, setReschedulingLabel] = useState<string | null>(null);
 
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -90,6 +100,28 @@ export function ClientBookingPanel({
   } | null>(null);
   const [isPending, startTransition] = useTransition();
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+
+  const todayISO = getLocalTodayISO();
+  const minNoticeHours = Math.max(0, Number(settings.min_booking_notice_hours ?? 2));
+  const maxAdvanceDays = Math.max(1, Number(settings.max_booking_advance_days ?? 30));
+  const maxDateISO = isAdminUser
+    ? undefined
+    : addDaysToISO(todayISO, maxAdvanceDays);
+
+  // Close mobile dropdown on outside click
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    function handleClick(e: MouseEvent) {
+      if (
+        mobileMenuRef.current &&
+        !mobileMenuRef.current.contains(e.target as Node)
+      ) {
+        setMobileMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleClick);
+    return () => document.removeEventListener("mousedown", handleClick);
+  }, [mobileMenuOpen]);
 
   const selectedMain = useMemo(
     () => mainServices.find((s) => s.id === selectedMainId) ?? null,
@@ -190,6 +222,11 @@ export function ClientBookingPanel({
     [selectedDate, settings.working_days]
   );
 
+  const isBeyondMaxAdvance = useMemo(() => {
+    if (isAdminUser || !maxDateISO) return false;
+    return selectedDate > maxDateISO;
+  }, [isAdminUser, maxDateISO, selectedDate]);
+
   const selectedAddonsList = useMemo(() => {
     return addonServices
       .map((addon) => ({
@@ -228,6 +265,9 @@ export function ClientBookingPanel({
       workEndTime: settings.work_end_time,
       intervalMinutes: settings.slot_interval_minutes,
       isBlockedDate: Boolean(fullDayBlockedRecord),
+      minNoticeHours,
+      maxAdvanceDays,
+      bypassNoticeLimits: isAdminUser,
     });
   }, [
     selectedDate,
@@ -239,14 +279,18 @@ export function ClientBookingPanel({
     settings.work_end_time,
     settings.slot_interval_minutes,
     fullDayBlockedRecord,
+    minNoticeHours,
+    maxAdvanceDays,
+    isAdminUser,
   ]);
 
   const selectedSlotObj = useMemo(
-    () => availableSlots.find((slot) => slot.startTime === selectedStartTime) ?? null,
+    () =>
+      availableSlots.find((slot) => slot.startTime === selectedStartTime) ??
+      null,
     [availableSlots, selectedStartTime]
   );
 
-  // Reset selected slot if duration changes and slot is no longer available
   useEffect(() => {
     if (
       selectedStartTime &&
@@ -263,6 +307,33 @@ export function ClientBookingPanel({
       const next = Math.max(0, Math.min(max, current + delta));
       return { ...prev, [service.id]: next };
     });
+  }
+
+  function handleStartReschedule(appt: Appointment) {
+    if (
+      appt.main_service_id &&
+      mainServices.some((s) => s.id === appt.main_service_id)
+    ) {
+      setSelectedMainId(appt.main_service_id);
+    }
+    const restoredAddons: Record<string, number> = {};
+    if (Array.isArray(appt.addons)) {
+      for (const a of appt.addons) {
+        if (addonServices.some((s) => s.id === a.id)) {
+          restoredAddons[a.id] = a.quantity;
+        }
+      }
+    }
+    setAddonQuantities(restoredAddons);
+    setNotes(appt.notes ?? "");
+    setSelectedDate(todayISO);
+    setSelectedStartTime("");
+    setReschedulingLabel(appt.main_service_name);
+    setFeedback(null);
+    setActiveTab("book");
+    setTimeout(() => {
+      slotsSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 100);
   }
 
   function handleBookAppointment() {
@@ -297,6 +368,7 @@ export function ClientBookingPanel({
       setSelectedStartTime("");
       setAddonQuantities({});
       setNotes("");
+      setReschedulingLabel(null);
       setFeedback({
         type: "success",
         message: `¡Tu cita quedó agendada para el ${formatDateSpanish(
@@ -304,6 +376,7 @@ export function ClientBookingPanel({
         )} a las ${formatTime12h(result.appointment.start_time)}!`,
       });
       setActiveTab("history");
+      window.scrollTo({ top: 0, behavior: "smooth" });
     });
   }
 
@@ -312,9 +385,10 @@ export function ClientBookingPanel({
     const res = await cancelOwnAppointmentAction(appointmentId);
     if (res.ok) {
       setAppointments((prev) =>
-        prev.map((a) => (a.id === appointmentId ? { ...a, status: "cancelled" } : a))
+        prev.map((a) =>
+          a.id === appointmentId ? { ...a, status: "cancelled" } : a
+        )
       );
-      // Reload busy slots in case they cancelled today's selected date
       const supabase = createClient();
       const { data } = await supabase.rpc("get_busy_slots", {
         p_date: selectedDate,
@@ -325,20 +399,20 @@ export function ClientBookingPanel({
   }
 
   const upcomingBlockedDates = useMemo(() => {
-    const today = getLocalTodayISO();
-    return blockedDates.filter((b) => b.blocked_date >= today).slice(0, 5);
-  }, [blockedDates]);
+    return blockedDates.filter((b) => b.blocked_date >= todayISO).slice(0, 4);
+  }, [blockedDates, todayISO]);
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-screen flex flex-col pb-24 lg:pb-0">
       <div className="h-1.5 w-full bg-gradient-to-r from-primary via-accent to-accent/70" />
-      {/* Header */}
+      {/* Minimalist Responsive Header */}
       <header className="sticky top-0 z-30 border-b border-accent/20 bg-bg/92 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-3.5">
           <BrandMark settings={settings} size="sm" />
 
-          <div className="flex items-center gap-3">
-            {profile.role === "admin" && (
+          {/* Desktop Controls */}
+          <div className="hidden sm:flex items-center gap-3">
+            {isAdminUser && (
               <Link
                 href="/admin"
                 className="inline-flex items-center gap-1.5 rounded-full border border-accent/50 bg-accent/10 px-3.5 py-1.5 text-xs font-medium text-fg hover:bg-accent/20 transition"
@@ -347,7 +421,7 @@ export function ClientBookingPanel({
                 Panel Admin
               </Link>
             )}
-            <div className="hidden text-right sm:block">
+            <div className="text-right">
               <p className="text-sm font-medium text-fg leading-tight">
                 {profile.full_name || "Clienta"}
               </p>
@@ -360,44 +434,92 @@ export function ClientBookingPanel({
                 className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3.5 py-2 text-xs font-medium text-fg hover:bg-surface-muted transition cursor-pointer"
               >
                 <LogOut className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Salir</span>
+                Salir
               </button>
             </form>
+          </div>
+
+          {/* Mobile Compact Dropdown Menu */}
+          <div ref={mobileMenuRef} className="relative sm:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((p) => !p)}
+              aria-label="Menú de cuenta"
+              className="rounded-full border border-border bg-surface p-2 text-fg hover:bg-surface-muted cursor-pointer"
+            >
+              {mobileMenuOpen ? (
+                <X className="h-4 w-4" />
+              ) : (
+                <Menu className="h-4 w-4" />
+              )}
+            </button>
+
+            {mobileMenuOpen && (
+              <div className="absolute right-0 top-11 z-40 w-56 overflow-hidden rounded-2xl border border-accent/25 bg-surface p-2 shadow-xl">
+                <div className="border-b border-border/70 px-3 py-2">
+                  <p className="text-xs font-semibold text-fg truncate">
+                    {profile.full_name || "Clienta"}
+                  </p>
+                  <p className="text-[11px] text-muted-fg truncate">
+                    {profile.email}
+                  </p>
+                </div>
+                {isAdminUser && (
+                  <Link
+                    href="/admin"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="mt-1 flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-fg hover:bg-accent/10 hover:text-accent"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+                    Ir al Panel Admin
+                  </Link>
+                )}
+                <form action="/auth/signout" method="post" className="mt-1">
+                  <button
+                    type="submit"
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-rose-800 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Cerrar sesión
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
-        {/* Welcome + Navigation Tabs */}
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-5 sm:px-6 sm:py-8">
+        {/* Welcome + Compact Tabs */}
+        <div className="flex flex-col gap-3.5 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-accent">
+            <p className="hidden sm:block text-xs font-semibold uppercase tracking-[0.2em] text-accent">
               Panel de Reservas
             </p>
-            <h1 className="mt-1 font-display text-3xl font-semibold text-fg sm:text-4xl">
+            <h1 className="font-display text-2xl font-semibold text-fg sm:mt-1 sm:text-4xl">
               Hola, {profile.full_name?.split(" ")[0] || "bienvenida"}
             </h1>
           </div>
 
-          <div className="inline-flex rounded-full border border-border bg-surface p-1 shadow-xs self-start sm:self-auto">
+          <div className="grid grid-cols-2 rounded-full border border-accent/25 bg-surface p-1 shadow-xs sm:inline-flex">
             <button
               type="button"
               onClick={() => setActiveTab("book")}
-              className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium transition cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium transition cursor-pointer ${
                 activeTab === "book"
-                  ? "bg-primary text-primary-fg shadow-xs"
+                  ? "bg-accent text-accent-fg shadow-xs"
                   : "text-muted-fg hover:text-fg"
               }`}
             >
               <Sparkles className="h-3.5 w-3.5" />
-              Nueva reserva
+              Reservar
             </button>
             <button
               type="button"
               onClick={() => setActiveTab("history")}
-              className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium transition cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium transition cursor-pointer ${
                 activeTab === "history"
-                  ? "bg-primary text-primary-fg shadow-xs"
+                  ? "bg-accent text-accent-fg shadow-xs"
                   : "text-muted-fg hover:text-fg"
               }`}
             >
@@ -407,19 +529,39 @@ export function ClientBookingPanel({
           </div>
         </div>
 
+        {/* Rescheduling Context Banner */}
+        {reschedulingLabel && activeTab === "book" && (
+          <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl border border-accent/40 bg-accent/10 px-4 py-3 text-xs text-fg">
+            <div className="flex items-center gap-2">
+              <RefreshCw className="h-4 w-4 text-accent shrink-0" />
+              <span>
+                Reagendando <strong>{reschedulingLabel}</strong> · Elige tu nueva
+                fecha y horario disponible.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setReschedulingLabel(null)}
+              className="text-muted-fg hover:text-fg cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
         {/* Feedback banner */}
         {feedback && (
           <div
-            className={`mt-6 flex items-start gap-3 rounded-2xl border p-4 text-sm ${
+            className={`mt-5 flex items-start gap-3 rounded-2xl border p-3.5 text-xs sm:text-sm ${
               feedback.type === "success"
                 ? "border-emerald-300 bg-emerald-50 text-emerald-950"
                 : "border-rose-300 bg-rose-50 text-rose-950"
             }`}
           >
             {feedback.type === "success" ? (
-              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
             ) : (
-              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-700" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
             )}
             <div className="flex-1">{feedback.message}</div>
             <button
@@ -433,28 +575,24 @@ export function ClientBookingPanel({
         )}
 
         {activeTab === "book" ? (
-          <div className="mt-8 grid gap-8 lg:grid-cols-12">
+          <div className="mt-6 grid gap-6 lg:mt-8 lg:grid-cols-12 lg:gap-8">
             {/* Left column: Services, Addons, Date & Slots */}
-            <div className="space-y-8 lg:col-span-8">
+            <div className="space-y-5 sm:space-y-7 lg:col-span-8">
               {/* Step 1: Main Service */}
-              <section className="rounded-3xl border border-border bg-surface p-6 shadow-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
-                      Paso 1
-                    </span>
-                    <h2 className="font-display text-2xl font-semibold text-fg">
-                      Elige tu servicio principal
-                    </h2>
-                  </div>
-                </div>
+              <section className="rounded-3xl border border-border bg-surface p-4 sm:p-6 shadow-xs">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
+                  Paso 1
+                </span>
+                <h2 className="font-display text-xl font-semibold text-fg sm:text-2xl">
+                  Elige tu servicio principal
+                </h2>
 
                 {mainServices.length === 0 ? (
                   <p className="mt-4 text-sm text-muted-fg">
                     Aún no hay servicios activos en el catálogo.
                   </p>
                 ) : (
-                  <div className="mt-5 grid gap-3 sm:grid-cols-2">
+                  <div className="mt-4 grid gap-2.5 sm:gap-3 sm:grid-cols-2">
                     {mainServices.map((service) => {
                       const isSelected = service.id === selectedMainId;
                       return (
@@ -462,7 +600,7 @@ export function ClientBookingPanel({
                           key={service.id}
                           type="button"
                           onClick={() => setSelectedMainId(service.id)}
-                          className={`group text-left rounded-2xl border p-4 transition cursor-pointer ${
+                          className={`group text-left rounded-2xl border p-3.5 sm:p-4 transition cursor-pointer ${
                             isSelected
                               ? "border-accent bg-accent/10 ring-2 ring-accent/25 shadow-xs"
                               : "border-border bg-bg/30 hover:border-accent/60 hover:bg-surface-muted/40"
@@ -477,11 +615,11 @@ export function ClientBookingPanel({
                             </span>
                           </div>
                           {service.description && (
-                            <p className="mt-1.5 text-xs text-muted-fg line-clamp-2">
+                            <p className="mt-1 hidden sm:block text-xs text-muted-fg line-clamp-2">
                               {service.description}
                             </p>
                           )}
-                          <p className="mt-3 font-display text-xl font-semibold text-fg">
+                          <p className="mt-2 sm:mt-3 font-display text-xl font-semibold text-fg">
                             {formatCurrency(
                               Number(service.price),
                               settings.currency_code,
@@ -497,28 +635,24 @@ export function ClientBookingPanel({
 
               {/* Step 2: Add-ons */}
               {addonServices.length > 0 && (
-                <section className="rounded-3xl border border-border bg-surface p-6 shadow-xs">
+                <section className="rounded-3xl border border-border bg-surface p-4 sm:p-6 shadow-xs">
                   <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
                     Paso 2 · Opcional
                   </span>
-                  <h2 className="font-display text-2xl font-semibold text-fg">
+                  <h2 className="font-display text-xl font-semibold text-fg sm:text-2xl">
                     Diseños extra y adicionales
                   </h2>
-                  <p className="mt-1 text-xs text-muted-fg">
-                    El tiempo y precio se suman automáticamente al cálculo de
-                    disponibilidad.
-                  </p>
 
-                  <div className="mt-4 divide-y divide-border/70">
+                  <div className="mt-3 divide-y divide-border/70">
                     {addonServices.map((addon) => {
                       const qty = addonQuantities[addon.id] ?? 0;
                       return (
                         <div
                           key={addon.id}
-                          className="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-1 last:pb-0"
+                          className="flex items-center justify-between gap-3 py-3 first:pt-1 last:pb-0"
                         >
                           <div className="min-w-0 flex-1">
-                            <p className="text-sm font-medium text-fg">
+                            <p className="text-sm font-medium text-fg truncate">
                               {addon.name}
                             </p>
                             <p className="text-xs text-muted-fg">
@@ -528,12 +662,11 @@ export function ClientBookingPanel({
                                 settings.currency_code,
                                 settings.currency_locale
                               )}
-                              {addon.allow_quantity ? " por unidad" : ""}
                             </p>
                           </div>
 
                           {addon.allow_quantity ? (
-                            <div className="inline-flex items-center gap-2 rounded-full border border-border bg-bg/60 p-1">
+                            <div className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg/60 p-1 shrink-0">
                               <button
                                 type="button"
                                 onClick={() => updateAddonQuantity(addon, -1)}
@@ -543,14 +676,14 @@ export function ClientBookingPanel({
                               >
                                 <Minus className="h-3.5 w-3.5" />
                               </button>
-                              <span className="w-6 text-center text-sm font-semibold text-fg">
+                              <span className="w-5 text-center text-xs font-semibold text-fg">
                                 {qty}
                               </span>
                               <button
                                 type="button"
                                 onClick={() => updateAddonQuantity(addon, 1)}
                                 aria-label={`Agregar ${addon.name}`}
-                                className="flex h-7 w-7 items-center justify-center rounded-full bg-primary text-primary-fg hover:opacity-90 cursor-pointer"
+                                className="flex h-7 w-7 items-center justify-center rounded-full bg-accent text-accent-fg hover:opacity-90 cursor-pointer"
                               >
                                 <Plus className="h-3.5 w-3.5" />
                               </button>
@@ -561,13 +694,13 @@ export function ClientBookingPanel({
                               onClick={() =>
                                 updateAddonQuantity(addon, qty > 0 ? -1 : 1)
                               }
-                              className={`rounded-full px-4 py-1.5 text-xs font-medium transition cursor-pointer ${
+                              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
                                 qty > 0
-                                  ? "bg-primary text-primary-fg"
+                                  ? "bg-accent text-accent-fg"
                                   : "border border-border bg-bg/60 text-fg hover:bg-surface-muted"
                               }`}
                             >
-                              {qty > 0 ? "Agregado ✓" : "+ Agregar"}
+                              {qty > 0 ? "Listo ✓" : "+ Agregar"}
                             </button>
                           )}
                         </div>
@@ -578,33 +711,40 @@ export function ClientBookingPanel({
               )}
 
               {/* Step 3: Date & Available Time Slots */}
-              <section className="rounded-3xl border border-border bg-surface p-6 shadow-xs">
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+              <section
+                ref={slotsSectionRef}
+                className="rounded-3xl border border-border bg-surface p-4 sm:p-6 shadow-xs"
+              >
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                   <div>
                     <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
                       Paso 3
                     </span>
-                    <h2 className="font-display text-2xl font-semibold text-fg">
+                    <h2 className="font-display text-xl font-semibold text-fg sm:text-2xl">
                       Fecha y horario disponible
                     </h2>
                     <p className="mt-1 text-xs text-muted-fg">
-                      Días de atención:{" "}
                       {formatWorkingDaysSummary(settings.working_days)} ·{" "}
-                      {formatTime12h(settings.work_start_time)} a{" "}
-                      {formatTime12h(settings.work_end_time)} · Bloques cada{" "}
-                      {settings.slot_interval_minutes} min
+                      {formatTime12h(settings.work_start_time)}–
+                      {formatTime12h(settings.work_end_time)}
+                      {!isAdminUser && (
+                        <>
+                          {" "}
+                          · Antelación:{" "}
+                          {minNoticeHours > 0 ? `mín. ${minNoticeHours} h` : "inmediata"} / máx.{" "}
+                          {maxAdvanceDays} d
+                        </>
+                      )}
                     </p>
                   </div>
 
-                  <div className="w-full sm:w-56">
-                    <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
-                      Seleccionar fecha
-                    </label>
+                  <div className="w-full sm:w-52">
                     <div className="relative">
                       <Calendar className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-fg" />
                       <input
                         type="date"
-                        min={getLocalTodayISO()}
+                        min={isAdminUser ? undefined : todayISO}
+                        max={maxDateISO}
                         value={selectedDate}
                         onChange={(e) => setSelectedDate(e.target.value)}
                         className="w-full rounded-xl border border-border bg-bg/50 py-2.5 pl-9 pr-3 text-sm font-medium text-fg focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
@@ -614,7 +754,7 @@ export function ClientBookingPanel({
                 </div>
 
                 {upcomingBlockedDates.length > 0 && (
-                  <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-muted-fg">
+                  <div className="mt-3 hidden sm:flex flex-wrap items-center gap-2 text-xs text-muted-fg">
                     <span className="font-medium">Próximos bloqueos:</span>
                     {upcomingBlockedDates.map((b) => (
                       <span
@@ -634,60 +774,71 @@ export function ClientBookingPanel({
                   </div>
                 )}
 
-                <div className="mt-6">
-                  {!isSelectedDayWorking ? (
-                    <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+                <div className="mt-5">
+                  {isBeyondMaxAdvance ? (
+                    <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs sm:text-sm text-amber-950">
+                      <Ban className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+                      <div>
+                        <p className="font-semibold">
+                          Fecha fuera del rango permitido
+                        </p>
+                        <p className="mt-0.5 text-xs opacity-90">
+                          Solo se permite agendar hasta con {maxAdvanceDays} días
+                          de anticipación (hasta el {maxDateISO}).
+                        </p>
+                      </div>
+                    </div>
+                  ) : !isSelectedDayWorking ? (
+                    <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs sm:text-sm text-amber-950">
                       <Ban className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
                       <div>
                         <p className="font-semibold capitalize">
                           Sin atención el {formatDateSpanish(selectedDate)}
                         </p>
                         <p className="mt-0.5 text-xs opacity-90">
-                          Días laborables del estudio:{" "}
-                          {formatWorkingDaysSummary(settings.working_days)}. Por
-                          favor elige otra fecha en el calendario.
+                          Días laborables:{" "}
+                          {formatWorkingDaysSummary(settings.working_days)}.
                         </p>
                       </div>
                     </div>
                   ) : fullDayBlockedRecord ? (
-                    <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+                    <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs sm:text-sm text-amber-950">
                       <Ban className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
                       <div>
                         <p className="font-semibold">
                           Sin servicio el {formatDateSpanish(selectedDate)}
                         </p>
                         <p className="mt-0.5 text-xs opacity-90">
-                          Motivo: {fullDayBlockedRecord.reason}. Por favor
-                          selecciona otra fecha en el calendario.
+                          Motivo: {fullDayBlockedRecord.reason}.
                         </p>
                       </div>
                     </div>
                   ) : loadingSlots ? (
-                    <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-fg">
+                    <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-fg">
                       <Loader2 className="h-4 w-4 animate-spin" />
                       Consultando bloques libres...
                     </div>
                   ) : !selectedMain ? (
                     <p className="py-6 text-center text-sm text-muted-fg">
-                      Primero selecciona un servicio principal para calcular los
-                      horarios disponibles.
+                      Primero selecciona un servicio principal.
                     </p>
                   ) : availableSlots.length === 0 ? (
-                    <div className="rounded-2xl border border-border bg-bg/50 p-6 text-center text-sm text-muted-fg">
+                    <div className="rounded-2xl border border-border bg-bg/50 p-5 text-center text-xs sm:text-sm text-muted-fg">
                       No hay bloques libres de{" "}
-                      <strong>{formatDuration(totalDuration)}</strong> para el{" "}
-                      <span className="capitalize">
-                        {formatDateSpanish(selectedDate)}
-                      </span>
-                      . Prueba elegir otro día.
+                      <strong>{formatDuration(totalDuration)}</strong> para esta
+                      fecha
+                      {!isAdminUser && minNoticeHours > 0
+                        ? ` (recuerda que se requiere mínimo ${minNoticeHours} h de antelación)`
+                        : ""}
+                      . Prueba otro día.
                     </div>
                   ) : (
                     <div>
                       <p className="mb-3 text-xs text-muted-fg capitalize">
-                        Bloques libres para {formatDateSpanish(selectedDate)} (
-                        {availableSlots.length} opciones):
+                        {formatDateSpanish(selectedDate)} ·{" "}
+                        {availableSlots.length} horario(s) libre(s):
                       </p>
-                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
+                      <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
                         {availableSlots.map((slot) => {
                           const isChosen = slot.startTime === selectedStartTime;
                           return (
@@ -695,18 +846,18 @@ export function ClientBookingPanel({
                               key={slot.startTime}
                               type="button"
                               onClick={() => setSelectedStartTime(slot.startTime)}
-                              className={`flex flex-col items-center justify-center rounded-xl border px-3 py-2.5 text-center transition cursor-pointer ${
+                              className={`flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 text-center transition cursor-pointer ${
                                 isChosen
-                                  ? "border-primary bg-primary text-primary-fg shadow-sm"
+                                  ? "border-accent bg-accent text-accent-fg shadow-sm"
                                   : "border-border bg-bg/40 text-fg hover:border-accent hover:bg-surface-muted"
                               }`}
                             >
-                              <span className="text-sm font-semibold">
+                              <span className="text-xs sm:text-sm font-semibold">
                                 {slot.startLabel}
                               </span>
                               <span
-                                className={`text-[10px] ${
-                                  isChosen ? "opacity-80" : "text-muted-fg"
+                                className={`hidden sm:inline text-[10px] ${
+                                  isChosen ? "opacity-85" : "text-muted-fg"
                                 }`}
                               >
                                 hasta {slot.endLabel}
@@ -718,11 +869,25 @@ export function ClientBookingPanel({
                     </div>
                   )}
                 </div>
+
+                {/* Compact Mobile Notes Input */}
+                <div className="mt-5 border-t border-border/60 pt-4 lg:hidden">
+                  <label className="mb-1.5 block text-xs font-medium text-muted-fg">
+                    Notas o preferencias (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Ej. Tonos beige, uñas almendradas..."
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2.5 text-xs text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none"
+                  />
+                </div>
               </section>
             </div>
 
-            {/* Right Column: Sticky Booking Summary */}
-            <aside className="lg:col-span-4">
+            {/* Desktop Sticky Booking Summary */}
+            <aside className="hidden lg:block lg:col-span-4">
               <div className="sticky top-24 relative overflow-hidden rounded-3xl border border-accent/35 bg-surface p-6 shadow-md space-y-5">
                 <div className="absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r from-primary via-accent to-accent/60" />
                 <div className="pt-1">
@@ -840,38 +1005,38 @@ export function ClientBookingPanel({
           </div>
         ) : (
           /* Personal Appointment History */
-          <section className="mt-8 space-y-4">
+          <section className="mt-6 space-y-3 sm:mt-8 sm:space-y-4">
             {appointments.length === 0 ? (
-              <div className="rounded-3xl border border-border bg-surface p-12 text-center">
-                <Calendar className="mx-auto h-10 w-10 text-muted-fg/60" />
-                <h2 className="mt-4 font-display text-2xl font-semibold text-fg">
+              <div className="rounded-3xl border border-border bg-surface p-10 text-center">
+                <Calendar className="mx-auto h-9 w-9 text-muted-fg/60" />
+                <h2 className="mt-3 font-display text-2xl font-semibold text-fg">
                   Aún no tienes citas agendadas
                 </h2>
-                <p className="mt-1 text-sm text-muted-fg">
+                <p className="mt-1 text-xs sm:text-sm text-muted-fg">
                   Explora nuestros servicios y reserva tu primer espacio en un
                   clic.
                 </p>
                 <button
                   type="button"
                   onClick={() => setActiveTab("book")}
-                  className="mt-5 rounded-full bg-primary px-6 py-2.5 text-sm font-medium text-primary-fg hover:opacity-90 transition cursor-pointer"
+                  className="mt-5 rounded-full bg-accent px-6 py-2.5 text-xs sm:text-sm font-semibold text-accent-fg hover:opacity-90 transition cursor-pointer"
                 >
                   Agendar mi primera cita
                 </button>
               </div>
             ) : (
-              <div className="grid gap-4">
+              <div className="grid gap-3 sm:gap-4">
                 {appointments.map((appt) => {
                   const canCancel =
                     (appt.status === "pending" || appt.status === "confirmed") &&
-                    appt.appointment_date >= getLocalTodayISO();
+                    appt.appointment_date >= todayISO;
                   return (
                     <div
                       key={appt.id}
-                      className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-surface p-5 shadow-xs sm:flex-row sm:items-center"
+                      className="flex flex-col justify-between gap-3 rounded-2xl border border-border bg-surface p-4 sm:p-5 shadow-xs sm:flex-row sm:items-center"
                     >
-                      <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
                           <StatusBadge status={appt.status} />
                           <span className="text-xs font-medium capitalize text-muted-fg">
                             {formatDateSpanish(appt.appointment_date)}
@@ -882,7 +1047,7 @@ export function ClientBookingPanel({
                           </span>
                         </div>
 
-                        <h3 className="text-base font-semibold text-fg">
+                        <h3 className="text-sm sm:text-base font-semibold text-fg">
                           {appt.main_service_name}
                         </h3>
 
@@ -906,16 +1071,16 @@ export function ClientBookingPanel({
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:flex-col sm:items-end">
-                        <div className="text-right">
-                          <p className="text-lg font-semibold text-fg">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border/50 pt-3 sm:border-0 sm:pt-0 sm:flex-col sm:items-end">
+                        <div className="sm:text-right">
+                          <p className="text-base sm:text-lg font-semibold text-fg">
                             {formatCurrency(
                               Number(appt.total_price),
                               settings.currency_code,
                               settings.currency_locale
                             )}
                           </p>
-                          <p className="text-xs text-muted-fg">
+                          <p className="text-[11px] text-muted-fg">
                             {formatDuration(appt.total_duration_minutes)}
                           </p>
                         </div>
@@ -947,6 +1112,17 @@ export function ClientBookingPanel({
                             />
                           )}
 
+                          {appt.status === "cancelled" && (
+                            <button
+                              type="button"
+                              onClick={() => handleStartReschedule(appt)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-[11px] font-semibold text-accent-fg shadow-2xs hover:opacity-90 transition cursor-pointer"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                              Reagendar
+                            </button>
+                          )}
+
                           {canCancel && (
                             <button
                               type="button"
@@ -972,6 +1148,50 @@ export function ClientBookingPanel({
           </section>
         )}
       </main>
+
+      {/* Minimalist Sticky Mobile Bottom Booking Bar */}
+      {activeTab === "book" && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-accent/25 bg-surface/95 px-4 py-3 shadow-2xl backdrop-blur-md lg:hidden">
+          <div className="mx-auto flex max-w-lg items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] text-muted-fg truncate">
+                {selectedSlotObj
+                  ? `${selectedDate} · ${selectedSlotObj.startLabel}`
+                  : `${formatDuration(totalDuration)} · Elige horario`}
+              </p>
+              <p className="font-display text-2xl font-semibold leading-none text-accent">
+                {formatCurrency(
+                  totalPrice,
+                  settings.currency_code,
+                  settings.currency_locale
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={!selectedMain || isPending}
+              onClick={() => {
+                if (!selectedStartTime) {
+                  slotsSectionRef.current?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "start",
+                  });
+                } else {
+                  handleBookAppointment();
+                }
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-sm disabled:opacity-45 cursor-pointer"
+            >
+              {isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              )}
+              {selectedStartTime ? "Confirmar cita" : "Elegir horario"}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

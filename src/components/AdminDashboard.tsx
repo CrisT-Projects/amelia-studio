@@ -1,24 +1,28 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  BarChart3,
   Bell,
   Calendar,
   CalendarDays,
   CalendarOff,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Edit3,
   ExternalLink,
   List,
   Loader2,
   LogOut,
+  Menu,
   Palette,
   Plus,
+  RefreshCw,
   RotateCcw,
   Scissors,
   Send,
@@ -44,6 +48,8 @@ import {
 import { BrandMark } from "@/components/BrandMark";
 import { StatusBadge } from "@/components/StatusBadge";
 import { AddToCalendarButton } from "@/components/AddToCalendarButton";
+import { AdminAnalyticsPanel } from "@/components/AdminAnalyticsPanel";
+import { AdminBookingModal } from "@/components/AdminBookingModal";
 import {
   AdminAgendaCalendar,
   getRangeForCalendar,
@@ -55,6 +61,7 @@ import {
   deleteServiceAction,
   getAppointmentsByDateAction,
   getAppointmentsInRangeAction,
+  getVisitAnalyticsAction,
   removeBlockedDateAction,
   runRemindersNowAction,
   updateAppointmentStatusAction,
@@ -71,18 +78,43 @@ import type {
   ServiceCategory,
   SiteSettings,
   ThemePresetId,
+  VisitAnalyticsSummary,
 } from "@/lib/types";
 
-type AdminTab = "agenda" | "services" | "schedule" | "branding";
+type AdminTab = "agenda" | "services" | "schedule" | "analytics" | "branding";
+
+const ADMIN_TABS: { id: AdminTab; label: string; icon: typeof Calendar }[] = [
+  { id: "agenda", label: "Agenda", icon: Calendar },
+  { id: "services", label: "Servicios", icon: Scissors },
+  { id: "schedule", label: "Horarios y Bloqueos", icon: CalendarOff },
+  { id: "analytics", label: "Estadísticas", icon: BarChart3 },
+  { id: "branding", label: "Marca y Tema", icon: Palette },
+];
 
 const REMINDER_PRESET_HOURS = [
-  { value: 1, label: "1 hora" },
-  { value: 2, label: "2 horas" },
-  { value: 3, label: "3 horas" },
-  { value: 6, label: "6 horas" },
-  { value: 12, label: "12 horas" },
-  { value: 24, label: "24 h (1 día)" },
-  { value: 48, label: "48 h (2 días)" },
+  { value: 1, label: "1 h" },
+  { value: 2, label: "2 h" },
+  { value: 6, label: "6 h" },
+  { value: 12, label: "12 h" },
+  { value: 24, label: "24 h" },
+  { value: 48, label: "48 h" },
+];
+
+const MIN_NOTICE_PRESETS = [
+  { value: 0, label: "Sin mínimo" },
+  { value: 1, label: "1 h" },
+  { value: 2, label: "2 h" },
+  { value: 4, label: "4 h" },
+  { value: 12, label: "12 h" },
+  { value: 24, label: "24 h" },
+];
+
+const MAX_ADVANCE_PRESETS = [
+  { value: 7, label: "7 días" },
+  { value: 15, label: "15 días" },
+  { value: 30, label: "30 días" },
+  { value: 60, label: "60 días" },
+  { value: 90, label: "90 días" },
 ];
 
 interface AdminDashboardProps {
@@ -104,6 +136,11 @@ export function AdminDashboard({
 }: AdminDashboardProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<AdminTab>("agenda");
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
+  const mobileNavRef = useRef<HTMLDivElement>(null);
+  const mobileAccountRef = useRef<HTMLDivElement>(null);
+
   const [settings, setSettings] = useState<SiteSettings>(initialSettings);
 
   // ==================== AGENDA STATE ====================
@@ -120,6 +157,14 @@ export function AdminDashboard({
   const [loadingAgenda, setLoadingAgenda] = useState<boolean>(false);
   const [updatingApptId, setUpdatingApptId] = useState<string | null>(null);
 
+  // Admin Book / Reschedule Modal state
+  const [bookingModalOpen, setBookingModalOpen] = useState<boolean>(false);
+  const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null);
+
+  // ==================== ANALYTICS STATE ====================
+  const [analytics, setAnalytics] = useState<VisitAnalyticsSummary | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState<boolean>(false);
+
   // ==================== SERVICES INLINE CRUD STATE ====================
   const [services, setServices] = useState<Service[]>(initialServices);
   const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
@@ -134,7 +179,7 @@ export function AdminDashboard({
   const [svcAllowQty, setSvcAllowQty] = useState(false);
   const [svcActive, setSvcActive] = useState(true);
 
-  // ==================== SCHEDULE, REMINDERS & BLOCKS STATE ====================
+  // ==================== SCHEDULE, ADVANCE NOTICE, REMINDERS & BLOCKS STATE ====================
   const [workingDays, setWorkingDays] = useState<number[]>(
     Array.isArray(initialSettings.working_days) &&
       initialSettings.working_days.length > 0
@@ -147,6 +192,12 @@ export function AdminDashboard({
   const [workEnd, setWorkEnd] = useState(initialSettings.work_end_time.slice(0, 5));
   const [slotInterval, setSlotInterval] = useState(
     initialSettings.slot_interval_minutes
+  );
+  const [minNoticeHours, setMinNoticeHours] = useState<number>(
+    initialSettings.min_booking_notice_hours ?? 2
+  );
+  const [maxAdvanceDays, setMaxAdvanceDays] = useState<number>(
+    initialSettings.max_booking_advance_days ?? 30
   );
   const [reminderEnabled, setReminderEnabled] = useState<boolean>(
     initialSettings.reminder_enabled ?? true
@@ -193,6 +244,46 @@ export function AdminDashboard({
 
   function notify(type: "success" | "error", message: string) {
     setToast({ type, message });
+  }
+
+  // Close mobile dropdowns on outside click
+  useEffect(() => {
+    if (!mobileNavOpen && !mobileAccountOpen) return;
+    function onOutside(e: MouseEvent) {
+      if (
+        mobileNavRef.current &&
+        !mobileNavRef.current.contains(e.target as Node)
+      ) {
+        setMobileNavOpen(false);
+      }
+      if (
+        mobileAccountRef.current &&
+        !mobileAccountRef.current.contains(e.target as Node)
+      ) {
+        setMobileAccountOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, [mobileNavOpen, mobileAccountOpen]);
+
+  async function loadAnalytics() {
+    setLoadingAnalytics(true);
+    const res = await getVisitAnalyticsAction();
+    if (res.ok) {
+      setAnalytics(res.summary);
+    } else {
+      notify("error", res.error);
+    }
+    setLoadingAnalytics(false);
+  }
+
+  function handleSelectTab(tab: AdminTab) {
+    setActiveTab(tab);
+    setMobileNavOpen(false);
+    if (tab === "analytics" && !analytics && !loadingAnalytics) {
+      loadAnalytics();
+    }
   }
 
   function previewTheme(partial: Partial<SiteSettings>) {
@@ -300,6 +391,30 @@ export function AdminDashboard({
     setUpdatingApptId(null);
   }
 
+  function openNewBookingModal() {
+    setRescheduleTarget(null);
+    setBookingModalOpen(true);
+  }
+
+  function openRescheduleModal(appt: Appointment) {
+    setRescheduleTarget(appt);
+    setBookingModalOpen(true);
+  }
+
+  function handleAdminBookingSuccess(created: Appointment) {
+    notify(
+      "success",
+      `Cita ${rescheduleTarget ? "reagendada" : "agendada"} para ${
+        created.client_name
+      } el ${created.appointment_date} a las ${formatTime12h(created.start_time)}.`
+    );
+    if (agendaDisplay === "calendar") {
+      loadCalendarAgenda(calendarGranularity, created.appointment_date);
+    } else {
+      loadListAgenda(created.appointment_date, "day");
+    }
+  }
+
   const activeAgendaSource =
     agendaDisplay === "calendar" ? calendarAppointments : appointments;
 
@@ -379,7 +494,7 @@ export function AdminDashboard({
   function handleDeleteService(service: Service) {
     if (
       !window.confirm(
-        `¿Seguro que deseas eliminar "${service.name}" del catálogo? Las citas anteriores conservarán su historial.`
+        `¿Seguro que deseas eliminar "${service.name}" del catálogo?`
       )
     ) {
       return;
@@ -397,7 +512,7 @@ export function AdminDashboard({
     });
   }
 
-  // ==================== SCHEDULE, REMINDERS & BLOCKS HANDLERS ====================
+  // ==================== SCHEDULE, NOTICE, REMINDERS & BLOCKS HANDLERS ====================
   function toggleWorkingDay(day: number) {
     setWorkingDays((prev) =>
       prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
@@ -414,6 +529,8 @@ export function AdminDashboard({
         slot_interval_minutes: slotInterval,
         reminder_enabled: reminderEnabled,
         reminder_hours_before: reminderHours,
+        min_booking_notice_hours: minNoticeHours,
+        max_booking_advance_days: maxAdvanceDays,
       });
 
       if (!res.ok) {
@@ -424,7 +541,7 @@ export function AdminDashboard({
       setSettings(res.settings);
       notify(
         "success",
-        "Días laborables, horario y configuración de recordatorios guardados."
+        "Horarios, antelación para clientas y recordatorios guardados."
       );
       router.refresh();
     });
@@ -591,6 +708,9 @@ export function AdminDashboard({
 
   const mainServices = services.filter((s) => s.category === "main");
   const addonServices = services.filter((s) => s.category === "addon");
+  const activeTabMeta =
+    ADMIN_TABS.find((t) => t.id === activeTab) ?? ADMIN_TABS[0];
+  const ActiveTabIcon = activeTabMeta.icon;
 
   function renderInlineServiceEditor(existingService?: Service) {
     return (
@@ -735,9 +855,9 @@ export function AdminDashboard({
   return (
     <div className="min-h-screen flex flex-col">
       <div className="h-1.5 w-full bg-gradient-to-r from-primary via-accent to-accent/70" />
-      {/* Top Navbar */}
+      {/* Minimalist Responsive Navbar */}
       <header className="sticky top-0 z-30 border-b border-accent/20 bg-bg/92 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-3.5">
           <BrandMark
             settings={{
               brand_name: brandName || settings.brand_name,
@@ -747,13 +867,14 @@ export function AdminDashboard({
             size="sm"
           />
 
-          <div className="flex items-center gap-2.5">
+          {/* Desktop Account Controls */}
+          <div className="hidden sm:flex items-center gap-2.5">
             <Link
               href="/reservar"
               className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3.5 py-2 text-xs font-medium text-fg hover:bg-surface-muted transition"
             >
               <ExternalLink className="h-3.5 w-3.5 text-accent" />
-              <span className="hidden sm:inline">Vista Clienta</span>
+              Vista Clienta
             </Link>
 
             <form action="/auth/signout" method="post">
@@ -762,43 +883,126 @@ export function AdminDashboard({
                 className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3.5 py-2 text-xs font-medium text-fg hover:bg-surface-muted transition cursor-pointer"
               >
                 <LogOut className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Salir</span>
+                Salir
               </button>
             </form>
+          </div>
+
+          {/* Mobile Compact Actions */}
+          <div ref={mobileAccountRef} className="relative flex items-center gap-2 sm:hidden">
+            <button
+              type="button"
+              onClick={openNewBookingModal}
+              className="inline-flex items-center gap-1 rounded-full bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg shadow-xs cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Cita
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileAccountOpen((p) => !p)}
+              aria-label="Menú"
+              className="rounded-full border border-border bg-surface p-2 text-fg hover:bg-surface-muted cursor-pointer"
+            >
+              {mobileAccountOpen ? (
+                <X className="h-4 w-4" />
+              ) : (
+                <Menu className="h-4 w-4" />
+              )}
+            </button>
+
+            {mobileAccountOpen && (
+              <div className="absolute right-0 top-11 z-40 w-56 overflow-hidden rounded-2xl border border-accent/25 bg-surface p-2 shadow-xl">
+                <div className="border-b border-border/70 px-3 py-2">
+                  <p className="text-xs font-semibold text-fg">Administración</p>
+                  <p className="text-[11px] text-muted-fg truncate">
+                    {profile.email}
+                  </p>
+                </div>
+                <Link
+                  href="/reservar"
+                  onClick={() => setMobileAccountOpen(false)}
+                  className="mt-1 flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-fg hover:bg-accent/10 hover:text-accent"
+                >
+                  <ExternalLink className="h-3.5 w-3.5 text-accent" />
+                  Vista Clienta
+                </Link>
+                <form action="/auth/signout" method="post" className="mt-1">
+                  <button
+                    type="submit"
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-rose-800 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Cerrar sesión
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
-        {/* Heading + Tab Navigation */}
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-5 sm:px-6 sm:py-8">
+        {/* Heading + Responsive Navigation */}
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-accent">
+            <p className="hidden sm:block text-xs font-semibold uppercase tracking-[0.2em] text-accent">
               Panel Administrativo
             </p>
-            <h1 className="mt-1 font-display text-3xl font-semibold text-fg sm:text-4xl">
-              Gestión de {settings.brand_name}
+            <h1 className="font-display text-2xl font-semibold text-fg sm:mt-1 sm:text-4xl">
+              {settings.brand_name}
             </h1>
-            <p className="mt-1 text-xs text-muted-fg">
+            <p className="hidden sm:block mt-1 text-xs text-muted-fg">
               Sesión iniciada como {profile.email}
             </p>
           </div>
 
-          <nav className="flex flex-wrap gap-1.5 rounded-2xl border border-accent/25 bg-surface p-1.5 shadow-xs">
-            {[
-              { id: "agenda", label: "Agenda", icon: Calendar },
-              { id: "services", label: "Servicios", icon: Scissors },
-              {
-                id: "schedule",
-                label: "Horarios y Bloqueos",
-                icon: CalendarOff,
-              },
-              { id: "branding", label: "Marca y Tema", icon: Palette },
-            ].map(({ id, label, icon: Icon }) => (
+          {/* Mobile Section Dropdown Selector */}
+          <div ref={mobileNavRef} className="relative md:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen((p) => !p)}
+              className="flex w-full items-center justify-between gap-2 rounded-2xl border border-accent/30 bg-surface px-4 py-3 text-sm font-semibold text-fg shadow-xs cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2">
+                <ActiveTabIcon className="h-4 w-4 text-accent" />
+                {activeTabMeta.label}
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 text-muted-fg transition ${
+                  mobileNavOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+
+            {mobileNavOpen && (
+              <div className="absolute inset-x-0 top-13 z-30 overflow-hidden rounded-2xl border border-accent/30 bg-surface p-1.5 shadow-xl">
+                {ADMIN_TABS.map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => handleSelectTab(id)}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition cursor-pointer ${
+                      activeTab === id
+                        ? "bg-accent text-accent-fg"
+                        : "text-fg hover:bg-surface-muted"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Desktop 5-Tab Bar */}
+          <nav className="hidden md:flex flex-wrap gap-1.5 rounded-2xl border border-accent/25 bg-surface p-1.5 shadow-xs">
+            {ADMIN_TABS.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
-                onClick={() => setActiveTab(id as AdminTab)}
+                onClick={() => handleSelectTab(id)}
                 className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-medium transition cursor-pointer ${
                   activeTab === id
                     ? "bg-accent text-accent-fg shadow-xs"
@@ -815,7 +1019,7 @@ export function AdminDashboard({
         {/* Toast Notification */}
         {toast && (
           <div
-            className={`mt-6 flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm ${
+            className={`mt-5 flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs sm:text-sm ${
               toast.type === "success"
                 ? "border-emerald-300 bg-emerald-50 text-emerald-950"
                 : "border-rose-300 bg-rose-50 text-rose-950"
@@ -841,62 +1045,71 @@ export function AdminDashboard({
 
         {/* ==================== TAB 1: AGENDA (LIST + CALENDAR) ==================== */}
         {activeTab === "agenda" && (
-          <section className="mt-8 space-y-6">
-            {/* View Mode Toggle: Lista vs Calendario */}
+          <section className="mt-6 space-y-5 sm:mt-8 sm:space-y-6">
+            {/* Toolbar: Lista vs Calendario + Nueva Cita Admin */}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="inline-flex rounded-2xl border border-accent/25 bg-surface p-1 shadow-xs">
+              <div className="grid grid-cols-2 w-full sm:w-auto rounded-2xl border border-accent/25 bg-surface p-1 shadow-xs sm:inline-flex">
                 <button
                   type="button"
                   onClick={() => switchAgendaDisplay("list")}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium transition cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium transition cursor-pointer ${
                     agendaDisplay === "list"
                       ? "bg-primary text-primary-fg shadow-xs"
                       : "text-muted-fg hover:text-fg"
                   }`}
                 >
                   <List className="h-3.5 w-3.5" />
-                  Vista Lista
+                  Lista
                 </button>
                 <button
                   type="button"
                   onClick={() => switchAgendaDisplay("calendar")}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium transition cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium transition cursor-pointer ${
                     agendaDisplay === "calendar"
                       ? "bg-primary text-primary-fg shadow-xs"
                       : "text-muted-fg hover:text-fg"
                   }`}
                 >
                   <CalendarDays className="h-3.5 w-3.5" />
-                  Vista Calendario
+                  Calendario
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={openNewBookingModal}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 transition cursor-pointer"
+              >
+                <Plus className="h-4 w-4" />
+                Agendar cita
+              </button>
             </div>
 
-            {/* Stats Row */}
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-2xl border border-border bg-surface p-4">
-                <p className="text-xs text-muted-fg">Total citas</p>
-                <p className="mt-1 font-display text-3xl font-semibold text-fg">
+            {/* Compact KPI Strip */}
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
+              <div className="rounded-2xl border border-border bg-surface p-3.5 sm:p-4">
+                <p className="text-[11px] sm:text-xs text-muted-fg">Total</p>
+                <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-fg">
                   {agendaStats.total}
                 </p>
               </div>
-              <div className="rounded-2xl border border-border bg-surface p-4">
-                <p className="text-xs text-muted-fg">Pendientes</p>
-                <p className="mt-1 font-display text-3xl font-semibold text-amber-700">
+              <div className="rounded-2xl border border-border bg-surface p-3.5 sm:p-4">
+                <p className="text-[11px] sm:text-xs text-muted-fg">Pendientes</p>
+                <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-amber-700">
                   {agendaStats.pending}
                 </p>
               </div>
-              <div className="rounded-2xl border border-border bg-surface p-4">
-                <p className="text-xs text-muted-fg">Confirmadas</p>
-                <p className="mt-1 font-display text-3xl font-semibold text-emerald-700">
+              <div className="rounded-2xl border border-border bg-surface p-3.5 sm:p-4">
+                <p className="text-[11px] sm:text-xs text-muted-fg">Confirmadas</p>
+                <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-emerald-700">
                   {agendaStats.confirmed}
                 </p>
               </div>
-              <div className="rounded-2xl border border-accent/35 bg-accent/10 p-4">
-                <p className="text-xs font-medium text-accent">
-                  Estimado activo
+              <div className="rounded-2xl border border-accent/35 bg-accent/10 p-3.5 sm:p-4">
+                <p className="text-[11px] sm:text-xs font-medium text-accent">
+                  Estimado
                 </p>
-                <p className="mt-1 font-display text-2xl font-semibold text-fg">
+                <p className="mt-0.5 font-display text-xl sm:text-2xl font-semibold text-fg truncate">
                   {formatCurrency(
                     agendaStats.revenue,
                     settings.currency_code,
@@ -922,23 +1135,24 @@ export function AdminDashboard({
                 onSelectAppointment={setSelectedCalAppt}
                 updatingApptId={updatingApptId}
                 onStatusChange={handleStatusChange}
+                onReschedule={openRescheduleModal}
               />
             ) : (
               <>
-                {/* List Date Filter Controls */}
-                <div className="flex flex-col gap-4 rounded-3xl border border-border bg-surface p-5 shadow-xs sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex flex-wrap items-center gap-2">
+                {/* Compact List Date Filter Controls */}
+                <div className="flex flex-col gap-3 rounded-3xl border border-border bg-surface p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                     <button
                       type="button"
                       onClick={() => shiftDate(-1)}
-                      className="rounded-xl border border-border bg-bg/50 px-3 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
+                      className="rounded-xl border border-border bg-bg/50 px-2.5 py-1.5 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
                     >
-                      ← Día anterior
+                      ←
                     </button>
                     <button
                       type="button"
                       onClick={() => loadListAgenda(getLocalTodayISO(), "day")}
-                      className={`rounded-xl px-3.5 py-2 text-xs font-medium transition cursor-pointer ${
+                      className={`rounded-xl px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
                         listMode === "day" &&
                         selectedDate === getLocalTodayISO()
                           ? "bg-primary text-primary-fg"
@@ -950,56 +1164,49 @@ export function AdminDashboard({
                     <button
                       type="button"
                       onClick={() => shiftDate(1)}
-                      className="rounded-xl border border-border bg-bg/50 px-3 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
+                      className="rounded-xl border border-border bg-bg/50 px-2.5 py-1.5 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
                     >
-                      Día siguiente →
+                      →
                     </button>
                     <button
                       type="button"
                       onClick={() => loadListAgenda("ALL_UPCOMING", "upcoming")}
-                      className={`rounded-xl px-3.5 py-2 text-xs font-medium transition cursor-pointer ${
+                      className={`rounded-xl px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
                         listMode === "upcoming"
                           ? "bg-primary text-primary-fg"
                           : "border border-border bg-bg/50 text-fg hover:bg-surface-muted"
                       }`}
                     >
-                      Todas las próximas
+                      Próximas
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <label className="text-xs text-muted-fg">Ir a fecha:</label>
-                    <input
-                      type="date"
-                      value={selectedDate}
-                      onChange={(e) => loadListAgenda(e.target.value, "day")}
-                      className="rounded-xl border border-border bg-bg/50 px-3 py-2 text-xs font-medium text-fg focus:border-accent focus:outline-none"
-                    />
-                  </div>
+                  <input
+                    type="date"
+                    value={selectedDate}
+                    onChange={(e) => loadListAgenda(e.target.value, "day")}
+                    className="w-full sm:w-auto rounded-xl border border-border bg-bg/50 px-3 py-1.5 text-xs font-medium text-fg focus:border-accent focus:outline-none"
+                  />
                 </div>
 
                 {/* Appointments List */}
                 <div>
-                  <h2 className="mb-3 font-display text-2xl font-semibold text-fg capitalize">
+                  <h2 className="mb-3 font-display text-xl sm:text-2xl font-semibold text-fg capitalize">
                     {listMode === "upcoming"
                       ? "Próximas citas programadas"
                       : formatDateSpanish(selectedDate)}
                   </h2>
 
                   {loadingAgenda ? (
-                    <div className="flex items-center justify-center gap-2 rounded-3xl border border-border bg-surface py-14 text-sm text-muted-fg">
+                    <div className="flex items-center justify-center gap-2 rounded-3xl border border-border bg-surface py-12 text-sm text-muted-fg">
                       <Loader2 className="h-4 w-4 animate-spin" />
                       Cargando agenda...
                     </div>
                   ) : appointments.length === 0 ? (
-                    <div className="rounded-3xl border border-border bg-surface p-12 text-center">
-                      <Calendar className="mx-auto h-9 w-9 text-muted-fg/60" />
+                    <div className="rounded-3xl border border-border bg-surface p-10 text-center">
+                      <Calendar className="mx-auto h-8 w-8 text-muted-fg/60" />
                       <p className="mt-3 text-sm font-medium text-fg">
                         No hay citas registradas para esta vista.
-                      </p>
-                      <p className="mt-1 text-xs text-muted-fg">
-                        Usa el selector de fecha o cambia a Vista Calendario para
-                        revisar la semana o el mes completo.
                       </p>
                     </div>
                   ) : (
@@ -1007,11 +1214,11 @@ export function AdminDashboard({
                       {appointments.map((appt) => (
                         <div
                           key={appt.id}
-                          className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-surface p-5 shadow-xs lg:flex-row lg:items-center"
+                          className="flex flex-col justify-between gap-3 rounded-2xl border border-border bg-surface p-4 sm:p-5 shadow-xs lg:flex-row lg:items-center"
                         >
-                          <div className="space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-2.5">
-                              <span className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-2.5 py-1 text-xs font-semibold text-fg">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-2.5 py-0.5 text-xs font-semibold text-fg">
                                 <Clock className="h-3.5 w-3.5 text-accent" />
                                 {formatTime12h(appt.start_time)} –{" "}
                                 {formatTime12h(appt.end_time)}
@@ -1023,7 +1230,7 @@ export function AdminDashboard({
                               )}
                               <StatusBadge status={appt.status} />
                               {appt.reminder_sent_at && (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] text-muted-fg">
+                                <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] text-muted-fg">
                                   <Bell className="h-2.5 w-2.5 text-accent" />
                                   Recordatorio enviado
                                 </span>
@@ -1031,7 +1238,7 @@ export function AdminDashboard({
                             </div>
 
                             <div className="flex flex-wrap items-baseline gap-2">
-                              <h3 className="text-base font-semibold text-fg">
+                              <h3 className="text-sm sm:text-base font-semibold text-fg">
                                 {appt.client_name}
                               </h3>
                               <span className="text-xs text-muted-fg">
@@ -1039,7 +1246,7 @@ export function AdminDashboard({
                               </span>
                             </div>
 
-                            <p className="text-sm text-fg">
+                            <p className="text-xs sm:text-sm text-fg">
                               <strong>{appt.main_service_name}</strong> ·{" "}
                               {formatDuration(appt.total_duration_minutes)} ·{" "}
                               <span className="font-semibold">
@@ -1072,55 +1279,65 @@ export function AdminDashboard({
                             )}
                           </div>
 
-                          {/* Status Action Controls + Add to Calendar */}
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              disabled={
-                                updatingApptId === appt.id ||
-                                appt.status === "confirmed"
-                              }
-                              onClick={() =>
-                                handleStatusChange(appt.id, "confirmed")
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900 hover:bg-emerald-100 disabled:opacity-40 transition cursor-pointer"
-                            >
-                              <Check className="h-3.5 w-3.5" />
-                              Confirmar
-                            </button>
+                          {/* Strict Contextual Status Controls */}
+                          <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-3 lg:border-0 lg:pt-0 shrink-0">
+                            {appt.status === "pending" && (
+                              <button
+                                type="button"
+                                disabled={updatingApptId === appt.id}
+                                onClick={() =>
+                                  handleStatusChange(appt.id, "confirmed")
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-900 hover:bg-emerald-100 disabled:opacity-40 transition cursor-pointer"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                Confirmar
+                              </button>
+                            )}
 
-                            <button
-                              type="button"
-                              disabled={
-                                updatingApptId === appt.id ||
-                                appt.status === "completed"
-                              }
-                              onClick={() =>
-                                handleStatusChange(appt.id, "completed")
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-40 transition cursor-pointer"
-                            >
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              Completar
-                            </button>
+                            {appt.status === "confirmed" && (
+                              <button
+                                type="button"
+                                disabled={updatingApptId === appt.id}
+                                onClick={() =>
+                                  handleStatusChange(appt.id, "completed")
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-40 transition cursor-pointer"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Completar
+                              </button>
+                            )}
 
-                            <button
-                              type="button"
-                              disabled={
-                                updatingApptId === appt.id ||
-                                appt.status === "cancelled"
-                              }
-                              onClick={() =>
-                                handleStatusChange(appt.id, "cancelled")
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
-                            >
-                              <XCircle className="h-3.5 w-3.5" />
-                              Cancelar
-                            </button>
+                            {(appt.status === "pending" ||
+                              appt.status === "confirmed") && (
+                              <button
+                                type="button"
+                                disabled={updatingApptId === appt.id}
+                                onClick={() =>
+                                  handleStatusChange(appt.id, "cancelled")
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-900 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
+                              >
+                                <XCircle className="h-3.5 w-3.5" />
+                                Cancelar
+                              </button>
+                            )}
+
+                            {appt.status === "cancelled" && (
+                              <button
+                                type="button"
+                                onClick={() => openRescheduleModal(appt)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg shadow-2xs hover:opacity-90 transition cursor-pointer"
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                Reagendar
+                              </button>
+                            )}
 
                             {appt.status !== "cancelled" && (
                               <AddToCalendarButton
+                                compact
                                 event={{
                                   id: appt.id,
                                   brandName: settings.brand_name,
@@ -1159,15 +1376,14 @@ export function AdminDashboard({
 
         {/* ==================== TAB 2: SERVICES INLINE CRUD ==================== */}
         {activeTab === "services" && (
-          <section className="mt-8 space-y-6">
+          <section className="mt-6 space-y-6 sm:mt-8">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-2xl font-semibold text-fg">
                   Catálogo de Servicios
                 </h2>
                 <p className="text-xs text-muted-fg">
-                  Haz clic en el lápiz para editar directamente sobre la tarjeta
-                  del servicio.
+                  Toca el lápiz para editar directamente sobre la tarjeta.
                 </p>
               </div>
               <div className="flex gap-2">
@@ -1177,7 +1393,7 @@ export function AdminDashboard({
                   className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 transition cursor-pointer"
                 >
                   <Plus className="h-4 w-4" />
-                  Nuevo servicio
+                  Servicio
                 </button>
                 <button
                   type="button"
@@ -1185,12 +1401,11 @@ export function AdminDashboard({
                   className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-surface px-4 py-2 text-xs font-medium text-fg hover:bg-accent/10 transition cursor-pointer"
                 >
                   <Plus className="h-4 w-4 text-accent" />
-                  Nuevo adicional
+                  Adicional
                 </button>
               </div>
             </div>
 
-            {/* Main Services */}
             <div className="space-y-3">
               <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-accent">
                 Servicios Principales ({mainServices.length})
@@ -1258,7 +1473,6 @@ export function AdminDashboard({
               </div>
             </div>
 
-            {/* Add-ons */}
             <div className="space-y-3 pt-2">
               <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-accent">
                 Adicionales y Diseños Extra ({addonServices.length})
@@ -1333,13 +1547,12 @@ export function AdminDashboard({
           </section>
         )}
 
-        {/* ==================== TAB 3: SCHEDULE, WORKING DAYS, REMINDERS & BLOCKS ==================== */}
+        {/* ==================== TAB 3: SCHEDULE, NOTICE, REMINDERS & BLOCKS ==================== */}
         {activeTab === "schedule" && (
-          <section className="mt-8 space-y-6">
-            {/* Working Days + Work Hours + Automatic Reminders */}
+          <section className="mt-6 space-y-6 sm:mt-8">
             <form
               onSubmit={handleSaveScheduleAndReminders}
-              className="rounded-3xl border border-accent/30 bg-surface p-6 shadow-xs space-y-6"
+              className="rounded-3xl border border-accent/30 bg-surface p-5 sm:p-6 shadow-xs space-y-6"
             >
               <div className="grid gap-6 lg:grid-cols-12">
                 {/* Left: Working Days & Hours */}
@@ -1349,8 +1562,7 @@ export function AdminDashboard({
                       Días y Horario Laboral
                     </h2>
                     <p className="mt-1 text-xs text-muted-fg">
-                      Selecciona qué días de la semana atiendes y tu horario de
-                      servicio.
+                      Elige qué días atiendes y el rango horario de servicio.
                     </p>
                   </div>
 
@@ -1358,7 +1570,7 @@ export function AdminDashboard({
                     <label className="mb-2 block text-xs font-medium text-muted-fg">
                       Días que laboras
                     </label>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-1.5 sm:gap-2">
                       {WEEKDAYS_ES.map((w) => {
                         const active = workingDays.includes(w.day);
                         return (
@@ -1366,7 +1578,7 @@ export function AdminDashboard({
                             key={w.day}
                             type="button"
                             onClick={() => toggleWorkingDay(w.day)}
-                            className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+                            className={`rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
                               active
                                 ? "border-accent bg-accent text-accent-fg shadow-2xs"
                                 : "border-border bg-bg/50 text-muted-fg hover:border-accent/50 hover:text-fg"
@@ -1379,10 +1591,10 @@ export function AdminDashboard({
                     </div>
                   </div>
 
-                  <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                     <div>
                       <label className="mb-1 block text-xs font-medium text-muted-fg">
-                        Inicio jornada
+                        Inicio
                       </label>
                       <input
                         type="time"
@@ -1393,7 +1605,7 @@ export function AdminDashboard({
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-medium text-muted-fg">
-                        Fin jornada
+                        Cierre
                       </label>
                       <input
                         type="time"
@@ -1402,85 +1614,163 @@ export function AdminDashboard({
                         className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
                       />
                     </div>
-                    <div>
+                    <div className="col-span-2 sm:col-span-1">
                       <label className="mb-1 block text-xs font-medium text-muted-fg">
-                        Intervalo bloques
+                        Bloques
                       </label>
                       <select
                         value={slotInterval}
                         onChange={(e) => setSlotInterval(Number(e.target.value))}
                         className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
                       >
-                        <option value={15}>Cada 15 min</option>
-                        <option value={30}>Cada 30 min</option>
-                        <option value={60}>Cada 60 min</option>
+                        <option value={15}>15 min</option>
+                        <option value={30}>30 min</option>
+                        <option value={60}>60 min</option>
                       </select>
                     </div>
                   </div>
                 </div>
 
-                {/* Right: Customizable Automatic Email Reminders */}
-                <div className="space-y-4 border-t border-border/70 pt-5 lg:col-span-6 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
-                  <div className="flex items-start justify-between gap-3">
+                {/* Right: Client Advance Notice Window + Automatic Reminders */}
+                <div className="space-y-5 border-t border-border/70 pt-5 lg:col-span-6 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+                  {/* Min & Max Advance Notice */}
+                  <div className="space-y-3">
                     <div>
-                      <h2 className="font-display text-2xl font-semibold text-fg flex items-center gap-2">
-                        <Bell className="h-5 w-5 text-accent" />
-                        Recordatorios por Correo
+                      <h2 className="font-display text-2xl font-semibold text-fg">
+                        Antelación para Clientas
                       </h2>
-                      <p className="mt-1 text-xs text-muted-fg">
-                        Envía un recordatorio automático a cada clienta antes de
-                        su cita programada.
+                      <p className="mt-0.5 text-xs text-muted-fg">
+                        Controla con cuánto tiempo mínimo y máximo pueden agendar
+                        o reagendar. <strong>Tú como admin no tienes límites.</strong>
                       </p>
                     </div>
-                    <label className="inline-flex items-center gap-2 text-xs font-medium text-fg cursor-pointer shrink-0 pt-1">
-                      <input
-                        type="checkbox"
-                        checked={reminderEnabled}
-                        onChange={(e) => setReminderEnabled(e.target.checked)}
-                        className="h-4 w-4 accent-accent rounded"
-                      />
-                      {reminderEnabled ? "Activos" : "Pausados"}
-                    </label>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="rounded-2xl border border-border bg-bg/35 p-3 space-y-2">
+                        <label className="block text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
+                          Antelación mínima (horas)
+                        </label>
+                        <div className="flex flex-wrap gap-1">
+                          {MIN_NOTICE_PRESETS.map((p) => (
+                            <button
+                              key={p.value}
+                              type="button"
+                              onClick={() => setMinNoticeHours(p.value)}
+                              className={`rounded-full border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                                minNoticeHours === p.value
+                                  ? "border-accent bg-accent text-accent-fg"
+                                  : "border-border bg-surface text-fg"
+                              }`}
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="number"
+                          min={0}
+                          max={720}
+                          value={minNoticeHours}
+                          onChange={(e) =>
+                            setMinNoticeHours(
+                              Math.max(0, Math.min(720, Number(e.target.value) || 0))
+                            )
+                          }
+                          className="w-full rounded-xl border border-border bg-surface px-3 py-1.5 text-sm font-semibold text-fg"
+                        />
+                      </div>
+
+                      <div className="rounded-2xl border border-border bg-bg/35 p-3 space-y-2">
+                        <label className="block text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
+                          Antelación máxima (días)
+                        </label>
+                        <div className="flex flex-wrap gap-1">
+                          {MAX_ADVANCE_PRESETS.map((p) => (
+                            <button
+                              key={p.value}
+                              type="button"
+                              onClick={() => setMaxAdvanceDays(p.value)}
+                              className={`rounded-full border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                                maxAdvanceDays === p.value
+                                  ? "border-accent bg-accent text-accent-fg"
+                                  : "border-border bg-surface text-fg"
+                              }`}
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="number"
+                          min={1}
+                          max={365}
+                          value={maxAdvanceDays}
+                          onChange={(e) =>
+                            setMaxAdvanceDays(
+                              Math.max(1, Math.min(365, Number(e.target.value) || 1))
+                            )
+                          }
+                          className="w-full rounded-xl border border-border bg-surface px-3 py-1.5 text-sm font-semibold text-fg"
+                        />
+                      </div>
+                    </div>
                   </div>
 
-                  <div className={!reminderEnabled ? "opacity-50 pointer-events-none" : ""}>
-                    <label className="mb-2 block text-xs font-medium text-muted-fg">
-                      ¿Con cuántas horas de anticipación enviar el recordatorio?
-                    </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {REMINDER_PRESET_HOURS.map((preset) => (
-                        <button
-                          key={preset.value}
-                          type="button"
-                          onClick={() => setReminderHours(preset.value)}
-                          className={`rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
-                            reminderHours === preset.value
-                              ? "border-accent bg-accent text-accent-fg"
-                              : "border-border bg-bg/50 text-fg hover:border-accent/60"
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
+                  {/* Reminders */}
+                  <div className="space-y-3 border-t border-border/70 pt-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-display text-xl font-semibold text-fg flex items-center gap-2">
+                        <Bell className="h-4 w-4 text-accent" />
+                        Recordatorios por Correo
+                      </h3>
+                      <label className="inline-flex items-center gap-2 text-xs font-medium text-fg cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={reminderEnabled}
+                          onChange={(e) => setReminderEnabled(e.target.checked)}
+                          className="h-4 w-4 accent-accent rounded"
+                        />
+                        {reminderEnabled ? "Activos" : "Pausados"}
+                      </label>
                     </div>
 
-                    <div className="mt-3 flex items-center gap-2.5">
-                      <label className="text-xs text-muted-fg">
-                        Personalizado (horas antes):
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={168}
-                        value={reminderHours}
-                        onChange={(e) =>
-                          setReminderHours(
-                            Math.max(1, Math.min(168, Number(e.target.value) || 1))
-                          )
-                        }
-                        className="w-24 rounded-xl border border-border bg-bg/50 px-3 py-1.5 text-sm font-semibold text-fg focus:border-accent focus:outline-none"
-                      />
-                      <span className="text-xs text-muted-fg">h (máx. 168 h)</span>
+                    <div
+                      className={
+                        !reminderEnabled ? "opacity-50 pointer-events-none" : ""
+                      }
+                    >
+                      <div className="flex flex-wrap gap-1.5">
+                        {REMINDER_PRESET_HOURS.map((preset) => (
+                          <button
+                            key={preset.value}
+                            type="button"
+                            onClick={() => setReminderHours(preset.value)}
+                            className={`rounded-full border px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                              reminderHours === preset.value
+                                ? "border-accent bg-accent text-accent-fg"
+                                : "border-border bg-bg/50 text-fg hover:border-accent/60"
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min={1}
+                          max={168}
+                          value={reminderHours}
+                          onChange={(e) =>
+                            setReminderHours(
+                              Math.max(
+                                1,
+                                Math.min(168, Number(e.target.value) || 1)
+                              )
+                            )
+                          }
+                          aria-label="Horas antes del recordatorio"
+                          className="w-20 rounded-full border border-border bg-bg/50 px-3 py-1 text-center text-xs font-semibold text-fg"
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1498,7 +1788,7 @@ export function AdminDashboard({
                   ) : (
                     <Send className="h-3.5 w-3.5" />
                   )}
-                  Enviar recordatorios pendientes ahora
+                  Probar recordatorios ahora
                 </button>
 
                 <button
@@ -1511,7 +1801,7 @@ export function AdminDashboard({
                   ) : (
                     <CheckCircle2 className="h-3.5 w-3.5" />
                   )}
-                  Guardar horarios y recordatorios
+                  Guardar configuración
                 </button>
               </div>
             </form>
@@ -1520,19 +1810,17 @@ export function AdminDashboard({
             <div className="grid gap-6 lg:grid-cols-12">
               <form
                 onSubmit={handleAddBlock}
-                className="rounded-3xl border border-border bg-surface p-6 shadow-xs space-y-4 lg:col-span-5 self-start"
+                className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-4 lg:col-span-5 self-start"
               >
                 <div>
                   <h2 className="font-display text-2xl font-semibold text-fg">
                     Bloquear días o rangos de horas
                   </h2>
                   <p className="mt-1 text-xs text-muted-fg">
-                    Bloquea vacaciones completas o franjas horarias específicas
-                    (almuerzo, diligencias, etc.).
+                    Bloquea vacaciones completas o franjas horarias específicas.
                   </p>
                 </div>
 
-                {/* Toggle Full Day vs Hour Range */}
                 <div className="grid grid-cols-2 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
                   <button
                     type="button"
@@ -1673,7 +1961,7 @@ export function AdminDashboard({
                 </button>
               </form>
 
-              <div className="rounded-3xl border border-border bg-surface p-6 shadow-xs lg:col-span-7">
+              <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs lg:col-span-7">
                 <h3 className="font-display text-2xl font-semibold text-fg">
                   Bloqueos activos ({blockedDates.length})
                 </h3>
@@ -1688,7 +1976,7 @@ export function AdminDashboard({
                         key={item.id}
                         className="flex items-center justify-between gap-3 py-3"
                       >
-                        <div className="space-y-0.5">
+                        <div className="space-y-0.5 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <p className="text-sm font-medium text-fg capitalize">
                               {formatDateSpanish(item.blocked_date)}
@@ -1704,7 +1992,7 @@ export function AdminDashboard({
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-muted-fg">
+                          <p className="text-xs text-muted-fg truncate">
                             {item.blocked_date} · {item.reason}
                           </p>
                         </div>
@@ -1714,7 +2002,7 @@ export function AdminDashboard({
                           className="inline-flex items-center gap-1 rounded-full border border-border px-3 py-1.5 text-xs font-medium text-fg hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 transition cursor-pointer shrink-0"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          Desbloquear
+                          <span className="hidden sm:inline">Desbloquear</span>
                         </button>
                       </div>
                     ))}
@@ -1725,12 +2013,21 @@ export function AdminDashboard({
           </section>
         )}
 
-        {/* ==================== TAB 4: BRANDING & VISUAL THEME ==================== */}
+        {/* ==================== TAB 4: VISIT ANALYTICS ==================== */}
+        {activeTab === "analytics" && (
+          <AdminAnalyticsPanel
+            analytics={analytics}
+            loading={loadingAnalytics}
+            settings={settings}
+            onRefresh={loadAnalytics}
+          />
+        )}
+
+        {/* ==================== TAB 5: BRANDING & VISUAL THEME ==================== */}
         {activeTab === "branding" && (
-          <form onSubmit={handleSaveBranding} className="mt-8 space-y-6">
+          <form onSubmit={handleSaveBranding} className="mt-6 space-y-6 sm:mt-8">
             <div className="grid gap-6 lg:grid-cols-12">
-              {/* Brand Identity & Logo */}
-              <div className="rounded-3xl border border-border bg-surface p-6 shadow-xs space-y-5 lg:col-span-6">
+              <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-5 lg:col-span-6">
                 <div>
                   <h2 className="font-display text-2xl font-semibold text-fg">
                     Identidad y Logo
@@ -1741,7 +2038,6 @@ export function AdminDashboard({
                   </p>
                 </div>
 
-                {/* Logo Upload Preview */}
                 <div className="flex flex-wrap items-center gap-4">
                   <div className="h-20 w-20 overflow-hidden rounded-2xl border border-border bg-surface-muted shadow-xs">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -1759,7 +2055,7 @@ export function AdminDashboard({
                         ) : (
                           <Upload className="h-3.5 w-3.5" />
                         )}
-                        Subir nuevo logo
+                        Subir logo
                         <input
                           type="file"
                           accept="image/png,image/jpeg,image/webp,image/svg+xml"
@@ -1773,11 +2069,11 @@ export function AdminDashboard({
                         className="inline-flex items-center gap-1 rounded-xl border border-border px-3 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
-                        Logo AMELIA
+                        Original
                       </button>
                     </div>
                     <p className="text-[11px] text-muted-fg">
-                      PNG, JPG, WebP o SVG · Máximo 5 MB
+                      PNG, JPG, WebP o SVG · Máx. 5 MB
                     </p>
                   </div>
                 </div>
@@ -1833,7 +2129,7 @@ export function AdminDashboard({
 
                   <div>
                     <label className="mb-1 block text-xs font-medium text-muted-fg">
-                      Correo de alertas de citas
+                      Correo de alertas
                     </label>
                     <input
                       type="email"
@@ -1846,15 +2142,13 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              {/* Visual Theme Selector */}
-              <div className="rounded-3xl border border-border bg-surface p-6 shadow-xs space-y-5 lg:col-span-6">
+              <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-5 lg:col-span-6">
                 <div>
                   <h2 className="font-display text-2xl font-semibold text-fg">
                     Tema Visual
                   </h2>
                   <p className="mt-1 text-xs text-muted-fg">
-                    Haz clic en cualquier paleta para ver la vista previa en vivo
-                    en toda la página.
+                    Vista previa en vivo al tocar cualquier paleta.
                   </p>
                 </div>
 
@@ -1905,11 +2199,10 @@ export function AdminDashboard({
                   })}
                 </div>
 
-                {/* Custom Color Overrides */}
                 <div className="rounded-2xl border border-border bg-bg/40 p-4 space-y-3">
                   <div className="flex items-center justify-between">
                     <p className="text-xs font-semibold uppercase tracking-wider text-muted-fg">
-                      Colores personalizados (opcional)
+                      Colores personalizados
                     </p>
                     {(customPrimary || customAccent || customBg) && (
                       <button
@@ -1927,7 +2220,7 @@ export function AdminDashboard({
                         }}
                         className="text-xs underline text-muted-fg hover:text-fg cursor-pointer"
                       >
-                        Restablecer paleta
+                        Restablecer
                       </button>
                     )}
                   </div>
@@ -1946,7 +2239,7 @@ export function AdminDashboard({
                       />
                     </label>
                     <label className="space-y-1 text-xs text-muted-fg">
-                      <span>Botón principal</span>
+                      <span>Principal</span>
                       <input
                         type="color"
                         value={
@@ -1960,7 +2253,7 @@ export function AdminDashboard({
                       />
                     </label>
                     <label className="space-y-1 text-xs text-muted-fg">
-                      <span>Color acento</span>
+                      <span>Acento</span>
                       <input
                         type="color"
                         value={customAccent || THEME_PRESETS[themePreset].accent}
@@ -1976,18 +2269,11 @@ export function AdminDashboard({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border bg-surface p-4">
-              <p className="text-xs text-muted-fg">
-                ¿Quieres cambiar la URL en el futuro? En Vercel puedes renombrar
-                el subdominio <code className="font-mono">.vercel.app</code>{" "}
-                gratis o conectar tu propio dominio (ej.{" "}
-                <code className="font-mono">amelianails.com</code>) sin tocar el
-                código.
-              </p>
+            <div className="flex justify-end">
               <button
                 type="submit"
                 disabled={isPending}
-                className="inline-flex items-center gap-2 rounded-xl bg-accent px-6 py-3 text-sm font-semibold text-accent-fg shadow-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-accent px-6 py-3 text-sm font-semibold text-accent-fg shadow-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
                 {isPending ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -2000,6 +2286,20 @@ export function AdminDashboard({
           </form>
         )}
       </main>
+
+      {/* Admin Book / Reschedule Modal (No Notice Restrictions) */}
+      <AdminBookingModal
+        open={bookingModalOpen}
+        onClose={() => {
+          setBookingModalOpen(false);
+          setRescheduleTarget(null);
+        }}
+        rescheduleFrom={rescheduleTarget}
+        services={services}
+        blockedDates={blockedDates}
+        settings={settings}
+        onSuccess={handleAdminBookingSuccess}
+      />
     </div>
   );
 }

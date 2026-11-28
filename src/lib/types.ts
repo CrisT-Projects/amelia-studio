@@ -40,7 +40,29 @@ export interface SiteSettings {
   reminder_enabled: boolean;
   reminder_hours_before: number;
   studio_timezone: string;
+  min_booking_notice_hours: number;
+  max_booking_advance_days: number;
   updated_at: string;
+}
+
+export interface VisitAnalyticsSummary {
+  totalToday: number;
+  totalLast7Days: number;
+  totalLast30Days: number;
+  uniqueVisitors30Days: number;
+  conversionRate30Days: number;
+  appointmentsLast30Days: number;
+  dailySeries: { date: string; label: string; visits: number; unique: number }[];
+  byDevice: { device: "mobile" | "tablet" | "desktop"; label: string; count: number; percent: number }[];
+  topPages: { path: string; label: string; count: number }[];
+  topReferrers: { source: string; count: number }[];
+  appointmentsByStatus30d: {
+    pending: number;
+    confirmed: number;
+    completed: number;
+    cancelled: number;
+    revenue: number;
+  };
 }
 
 export interface Service {

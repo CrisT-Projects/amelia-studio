@@ -3,7 +3,13 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
-import { minutesToTime, timeToMinutes } from "@/lib/availability";
+import {
+  addDaysToISO,
+  getHoursUntilSlot,
+  getNowInTimezone,
+  minutesToTime,
+  timeToMinutes,
+} from "@/lib/availability";
 import {
   sendAdminBookingCancelledEmail,
   sendClientBookingCancelledEmail,
@@ -105,6 +111,39 @@ export async function createAppointmentAction(
 
     const normalizedStart = minutesToTime(startMin);
     const normalizedEnd = minutesToTime(endMin);
+
+    // Enforce min/max advance notice window for clients (admins bypass these limits)
+    if (profile.role !== "admin") {
+      const tz = settings.studio_timezone || "America/Bogota";
+      const minHours = Math.max(0, Number(settings.min_booking_notice_hours ?? 2));
+      const maxDays = Math.max(1, Number(settings.max_booking_advance_days ?? 30));
+
+      const hoursUntil = getHoursUntilSlot(
+        input.appointmentDate,
+        normalizedStart,
+        tz
+      );
+      if (hoursUntil < minHours) {
+        return {
+          ok: false,
+          error:
+            minHours === 0
+              ? "No es posible agendar en un horario que ya pasó."
+              : `Las citas deben agendarse con al menos ${minHours} ${
+                  minHours === 1 ? "hora" : "horas"
+                } de antelación.`,
+        };
+      }
+
+      const nowTz = getNowInTimezone(tz);
+      const maxAllowedDate = addDaysToISO(nowTz.isoDate, maxDays);
+      if (input.appointmentDate > maxAllowedDate) {
+        return {
+          ok: false,
+          error: `Solo se permite agendar hasta con ${maxDays} días de anticipación.`,
+        };
+      }
+    }
 
     const { data: inserted, error: insertError } = await supabase
       .from("appointments")

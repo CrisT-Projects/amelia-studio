@@ -3,12 +3,17 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
+import { minutesToTime, timeToMinutes } from "@/lib/availability";
 import {
   sendAdminBookingCancelledEmail,
   sendClientBookingCancelledEmail,
   sendClientBookingConfirmedEmail,
+  sendClientBookingPendingEmail,
 } from "@/lib/email";
-import { dispatchDueReminders, type DispatchRemindersResult } from "@/lib/reminders";
+import {
+  dispatchDueReminders,
+  type DispatchRemindersResult,
+} from "@/lib/reminders";
 import type {
   Appointment,
   AppointmentAddon,
@@ -18,6 +23,7 @@ import type {
   ServiceCategory,
   SiteSettings,
   ThemePresetId,
+  VisitAnalyticsSummary,
 } from "@/lib/types";
 
 async function requireAdmin() {
@@ -102,6 +108,27 @@ export async function updateAppointmentStatusAction(
       .eq("id", appointmentId)
       .maybeSingle();
 
+    // Enforce business state rules:
+    // 1. Pending cannot jump directly to completed
+    if (existing?.status === "pending" && status === "completed") {
+      return {
+        ok: false,
+        error: "Debes confirmar la cita antes de marcarla como completada.",
+      };
+    }
+
+    // 2. Cancelled cannot be confirmed or completed (must reschedule)
+    if (
+      existing?.status === "cancelled" &&
+      (status === "confirmed" || status === "completed")
+    ) {
+      return {
+        ok: false,
+        error:
+          "Una cita cancelada no se puede confirmar ni completar. Usa la opción Reagendar.",
+      };
+    }
+
     const { data, error } = await supabase
       .from("appointments")
       .update({ status })
@@ -168,6 +195,184 @@ export async function updateAppointmentStatusAction(
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Error actualizando cita.",
+    };
+  }
+}
+
+export interface AdminBookAppointmentInput {
+  clientId?: string | null;
+  clientName: string;
+  clientEmail: string;
+  mainServiceId: string;
+  addons: { id: string; quantity: number }[];
+  appointmentDate: string; // YYYY-MM-DD
+  startTime: string; // HH:MM or HH:MM:SS
+  status?: "confirmed" | "pending";
+  notes?: string;
+}
+
+/**
+ * Allows the administrator to book or reschedule an appointment at ANY time,
+ * completely bypassing the client minimum/maximum advance notice restrictions.
+ */
+export async function adminBookOrRescheduleAppointmentAction(
+  input: AdminBookAppointmentInput
+): Promise<{ ok: true; appointment: Appointment } | { ok: false; error: string }> {
+  try {
+    const [{ profile: adminProfile }, settings] = await Promise.all([
+      requireAdmin(),
+      getSiteSettings(),
+    ]);
+
+    const supabase = await createClient();
+
+    const cleanName = input.clientName.trim();
+    const cleanEmail = input.clientEmail.trim().toLowerCase();
+    if (!cleanName) {
+      return { ok: false, error: "Ingresa el nombre de la clienta." };
+    }
+
+    // Resolve client_id: use provided clientId, match existing profile by email, or fall back to admin's profile
+    let resolvedClientId = input.clientId || null;
+    if (!resolvedClientId && cleanEmail) {
+      const { data: matchedProfile } = await supabase
+        .from("profiles")
+        .select("id")
+        .ilike("email", cleanEmail)
+        .maybeSingle();
+      if (matchedProfile?.id) {
+        resolvedClientId = matchedProfile.id;
+      }
+    }
+    if (!resolvedClientId) {
+      resolvedClientId = adminProfile.id;
+    }
+
+    const requestedIds = [
+      input.mainServiceId,
+      ...input.addons.filter((a) => a.quantity > 0).map((a) => a.id),
+    ];
+
+    const { data: servicesData, error: servicesError } = await supabase
+      .from("services")
+      .select("*")
+      .in("id", requestedIds);
+
+    if (servicesError || !servicesData) {
+      return { ok: false, error: "No se pudieron cargar los servicios." };
+    }
+
+    const servicesMap = new Map<string, Service>(
+      (servicesData as Service[]).map((s) => [s.id, s])
+    );
+
+    const mainService = servicesMap.get(input.mainServiceId);
+    if (!mainService || mainService.category !== "main") {
+      return { ok: false, error: "Selecciona un servicio principal válido." };
+    }
+
+    const resolvedAddons: AppointmentAddon[] = [];
+    let addonsDuration = 0;
+    let addonsPrice = 0;
+
+    for (const reqAddon of input.addons) {
+      if (reqAddon.quantity <= 0) continue;
+      const svc = servicesMap.get(reqAddon.id);
+      if (!svc || svc.category !== "addon") continue;
+      const qty = svc.allow_quantity
+        ? Math.min(20, Math.max(1, Math.floor(reqAddon.quantity)))
+        : 1;
+      resolvedAddons.push({
+        id: svc.id,
+        name: svc.name,
+        quantity: qty,
+        unit_price: Number(svc.price),
+        unit_duration: svc.duration_minutes,
+      });
+      addonsDuration += svc.duration_minutes * qty;
+      addonsPrice += Number(svc.price) * qty;
+    }
+
+    const totalDurationMinutes = mainService.duration_minutes + addonsDuration;
+    const totalPrice = Number(mainService.price) + addonsPrice;
+    const startMin = timeToMinutes(input.startTime);
+    const endMin = startMin + totalDurationMinutes;
+
+    const normalizedStart = minutesToTime(startMin);
+    const normalizedEnd = minutesToTime(endMin);
+    const bookingStatus = input.status === "pending" ? "pending" : "confirmed";
+
+    const { data: inserted, error: insertError } = await supabase
+      .from("appointments")
+      .insert({
+        client_id: resolvedClientId,
+        client_name: cleanName,
+        client_email: cleanEmail || adminProfile.email,
+        main_service_id: mainService.id,
+        main_service_name: mainService.name,
+        main_service_price: Number(mainService.price),
+        main_service_duration: mainService.duration_minutes,
+        addons: resolvedAddons,
+        appointment_date: input.appointmentDate,
+        start_time: normalizedStart,
+        end_time: normalizedEnd,
+        total_duration_minutes: totalDurationMinutes,
+        total_price: totalPrice,
+        status: bookingStatus,
+        notes: (input.notes ?? "").trim().slice(0, 500),
+      })
+      .select("*")
+      .single();
+
+    if (insertError || !inserted) {
+      return {
+        ok: false,
+        error:
+          insertError?.message ||
+          "No se pudo agendar en ese horario. Verifica que no choque con otra cita o bloqueo.",
+      };
+    }
+
+    const appt = inserted as Appointment;
+
+    // Notify client if a valid client email was provided
+    if (cleanEmail) {
+      const details = {
+        id: appt.id,
+        brandName: settings.brand_name,
+        clientName: cleanName,
+        clientEmail: cleanEmail,
+        appointmentDate: appt.appointment_date,
+        startTime: appt.start_time,
+        endTime: appt.end_time,
+        mainServiceName: appt.main_service_name,
+        mainServicePrice: Number(appt.main_service_price),
+        mainServiceDuration: appt.main_service_duration,
+        addons: resolvedAddons,
+        totalDurationMinutes,
+        totalPrice,
+        currencyCode: settings.currency_code,
+        currencyLocale: settings.currency_locale,
+        notes: appt.notes,
+        timezone: settings.studio_timezone || "America/Bogota",
+        studioReplyTo: settings.notification_email,
+      };
+
+      if (bookingStatus === "confirmed") {
+        await sendClientBookingConfirmedEmail(details);
+      } else {
+        await sendClientBookingPendingEmail(details);
+      }
+    }
+
+    revalidatePath("/admin");
+    revalidatePath("/reservar");
+    return { ok: true, appointment: appt };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : "Error agendando la cita.",
     };
   }
 }
@@ -420,6 +625,8 @@ export interface UpdateScheduleSettingsInput {
   slot_interval_minutes: number;
   reminder_enabled: boolean;
   reminder_hours_before: number;
+  min_booking_notice_hours: number;
+  max_booking_advance_days: number;
 }
 
 export async function updateScheduleSettingsAction(
@@ -462,6 +669,14 @@ export async function updateScheduleSettingsAction(
       1,
       Math.min(168, Math.round(Number(input.reminder_hours_before) || 24))
     );
+    const minNotice = Math.max(
+      0,
+      Math.min(720, Math.round(Number(input.min_booking_notice_hours) || 0))
+    );
+    const maxAdvance = Math.max(
+      1,
+      Math.min(365, Math.round(Number(input.max_booking_advance_days) || 30))
+    );
 
     const { data, error } = await supabase
       .from("site_settings")
@@ -474,6 +689,8 @@ export async function updateScheduleSettingsAction(
           : 30,
         reminder_enabled: Boolean(input.reminder_enabled),
         reminder_hours_before: hoursBefore,
+        min_booking_notice_hours: minNotice,
+        max_booking_advance_days: maxAdvance,
         updated_at: new Date().toISOString(),
       })
       .eq("id", 1)
@@ -483,7 +700,7 @@ export async function updateScheduleSettingsAction(
     if (error || !data) {
       return {
         ok: false,
-        error: error?.message || "No se pudo guardar el horario y recordatorios.",
+        error: error?.message || "No se pudo guardar el horario y antelación.",
       };
     }
 
@@ -517,6 +734,199 @@ export async function runRemindersNowAction(): Promise<
         err instanceof Error
           ? err.message
           : "No se pudieron enviar los recordatorios.",
+    };
+  }
+}
+
+export async function getVisitAnalyticsAction(): Promise<
+  { ok: true; summary: VisitAnalyticsSummary } | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const now = new Date();
+    const since30d = new Date(now.getTime() - 30 * 86_400_000).toISOString();
+    const since7dMs = now.getTime() - 7 * 86_400_000;
+
+    const tz = "America/Bogota";
+    const toDateKey = (date: Date) =>
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: tz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(date);
+
+    const todayKey = toDateKey(now);
+
+    const [visitsRes, apptsRes] = await Promise.all([
+      supabase
+        .from("page_visits")
+        .select("path, visitor_id, device_type, referrer, visited_at")
+        .gte("visited_at", since30d)
+        .order("visited_at", { ascending: false })
+        .limit(5000),
+      supabase
+        .from("appointments")
+        .select("status, total_price, created_at")
+        .gte("created_at", since30d)
+        .limit(2000),
+    ]);
+
+    if (visitsRes.error) {
+      return { ok: false, error: visitsRes.error.message };
+    }
+
+    const visits = (visitsRes.data ?? []) as {
+      path: string;
+      visitor_id: string;
+      device_type: "mobile" | "tablet" | "desktop";
+      referrer: string;
+      visited_at: string;
+    }[];
+
+    const appts = (apptsRes.data ?? []) as {
+      status: AppointmentStatus;
+      total_price: number;
+      created_at: string;
+    }[];
+
+    let totalToday = 0;
+    let totalLast7Days = 0;
+    const unique30 = new Set<string>();
+    const deviceCounts: Record<"mobile" | "tablet" | "desktop", number> = {
+      mobile: 0,
+      tablet: 0,
+      desktop: 0,
+    };
+    const pageCounts = new Map<string, number>();
+    const refCounts = new Map<string, number>();
+
+    // Prepare 14-day series buckets
+    const dailyMap = new Map<
+      string,
+      { date: string; label: string; visits: number; visitors: Set<string> }
+    >();
+    for (let i = 13; i >= 0; i -= 1) {
+      const d = new Date(now.getTime() - i * 86_400_000);
+      const key = toDateKey(d);
+      const label = new Intl.DateTimeFormat("es-CO", {
+        timeZone: tz,
+        day: "numeric",
+        month: "short",
+      }).format(d);
+      dailyMap.set(key, { date: key, label, visits: 0, visitors: new Set() });
+    }
+
+    for (const v of visits) {
+      const d = new Date(v.visited_at);
+      const key = toDateKey(d);
+      if (key === todayKey) totalToday += 1;
+      if (d.getTime() >= since7dMs) totalLast7Days += 1;
+      unique30.add(v.visitor_id);
+
+      deviceCounts[v.device_type] = (deviceCounts[v.device_type] ?? 0) + 1;
+      pageCounts.set(v.path, (pageCounts.get(v.path) ?? 0) + 1);
+
+      const source = v.referrer?.trim() || "Directo / WhatsApp";
+      refCounts.set(source, (refCounts.get(source) ?? 0) + 1);
+
+      const bucket = dailyMap.get(key);
+      if (bucket) {
+        bucket.visits += 1;
+        bucket.visitors.add(v.visitor_id);
+      }
+    }
+
+    const totalLast30Days = visits.length;
+    const uniqueVisitors30Days = unique30.size;
+
+    const PAGE_LABELS: Record<string, string> = {
+      "/": "Inicio y Catálogo",
+      "/login": "Inicio de Sesión",
+      "/reservar": "Panel de Reservas",
+      "/privacidad": "Política de Privacidad",
+    };
+
+    const byDevice = (
+      [
+        { device: "mobile", label: "Celular" },
+        { device: "desktop", label: "Computador" },
+        { device: "tablet", label: "Tablet" },
+      ] as const
+    ).map((item) => ({
+      device: item.device,
+      label: item.label,
+      count: deviceCounts[item.device],
+      percent:
+        totalLast30Days > 0
+          ? Math.round((deviceCounts[item.device] / totalLast30Days) * 100)
+          : 0,
+    }));
+
+    const topPages = Array.from(pageCounts.entries())
+      .map(([path, count]) => ({
+        path,
+        label: PAGE_LABELS[path] || path,
+        count,
+      }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+
+    const topReferrers = Array.from(refCounts.entries())
+      .map(([source, count]) => ({ source, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+
+    const appointmentsByStatus30d = {
+      pending: 0,
+      confirmed: 0,
+      completed: 0,
+      cancelled: 0,
+      revenue: 0,
+    };
+    for (const a of appts) {
+      appointmentsByStatus30d[a.status] += 1;
+      if (a.status !== "cancelled") {
+        appointmentsByStatus30d.revenue += Number(a.total_price || 0);
+      }
+    }
+
+    const conversionRate30Days =
+      uniqueVisitors30Days > 0
+        ? Math.min(
+            100,
+            Math.round((appts.length / uniqueVisitors30Days) * 100)
+          )
+        : 0;
+
+    return {
+      ok: true,
+      summary: {
+        totalToday,
+        totalLast7Days,
+        totalLast30Days,
+        uniqueVisitors30Days,
+        conversionRate30Days,
+        appointmentsLast30Days: appts.length,
+        dailySeries: Array.from(dailyMap.values()).map((b) => ({
+          date: b.date,
+          label: b.label,
+          visits: b.visits,
+          unique: b.visitors.size,
+        })),
+        byDevice,
+        topPages,
+        topReferrers,
+        appointmentsByStatus30d,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : "Error cargando estadísticas.",
     };
   }
 }

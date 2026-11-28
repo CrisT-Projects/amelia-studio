@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Clock,
   Loader2,
+  RefreshCw,
   X,
   XCircle,
 } from "lucide-react";
@@ -44,6 +45,7 @@ interface AdminAgendaCalendarProps {
   onSelectAppointment: (appt: Appointment | null) => void;
   updatingApptId: string | null;
   onStatusChange: (appointmentId: string, status: AppointmentStatus) => void;
+  onReschedule: (appt: Appointment) => void;
 }
 
 const STATUS_PILL_CLASSES: Record<AppointmentStatus, string> = {
@@ -145,6 +147,7 @@ export function AdminAgendaCalendar({
   onSelectAppointment,
   updatingApptId,
   onStatusChange,
+  onReschedule,
 }: AdminAgendaCalendarProps) {
   const today = getLocalTodayISO();
 
@@ -663,50 +666,59 @@ export function AdminAgendaCalendar({
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={
-                  updatingApptId === selectedAppointment.id ||
-                  selectedAppointment.status === "confirmed"
-                }
-                onClick={() =>
-                  onStatusChange(selectedAppointment.id, "confirmed")
-                }
-                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900 hover:bg-emerald-100 disabled:opacity-40 transition cursor-pointer"
-              >
-                <Check className="h-3.5 w-3.5" />
-                Confirmar
-              </button>
+              {selectedAppointment.status === "pending" && (
+                <button
+                  type="button"
+                  disabled={updatingApptId === selectedAppointment.id}
+                  onClick={() =>
+                    onStatusChange(selectedAppointment.id, "confirmed")
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900 hover:bg-emerald-100 disabled:opacity-40 transition cursor-pointer"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  Confirmar
+                </button>
+              )}
 
-              <button
-                type="button"
-                disabled={
-                  updatingApptId === selectedAppointment.id ||
-                  selectedAppointment.status === "completed"
-                }
-                onClick={() =>
-                  onStatusChange(selectedAppointment.id, "completed")
-                }
-                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-40 transition cursor-pointer"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                Completar
-              </button>
+              {selectedAppointment.status === "confirmed" && (
+                <button
+                  type="button"
+                  disabled={updatingApptId === selectedAppointment.id}
+                  onClick={() =>
+                    onStatusChange(selectedAppointment.id, "completed")
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-40 transition cursor-pointer"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Completar
+                </button>
+              )}
 
-              <button
-                type="button"
-                disabled={
-                  updatingApptId === selectedAppointment.id ||
-                  selectedAppointment.status === "cancelled"
-                }
-                onClick={() =>
-                  onStatusChange(selectedAppointment.id, "cancelled")
-                }
-                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
-              >
-                <XCircle className="h-3.5 w-3.5" />
-                Cancelar
-              </button>
+              {(selectedAppointment.status === "pending" ||
+                selectedAppointment.status === "confirmed") && (
+                <button
+                  type="button"
+                  disabled={updatingApptId === selectedAppointment.id}
+                  onClick={() =>
+                    onStatusChange(selectedAppointment.id, "cancelled")
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  Cancelar
+                </button>
+              )}
+
+              {selectedAppointment.status === "cancelled" && (
+                <button
+                  type="button"
+                  onClick={() => onReschedule(selectedAppointment)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-fg shadow-2xs hover:opacity-90 transition cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Reagendar
+                </button>
+              )}
             </div>
 
             {selectedAppointment.status !== "cancelled" && (

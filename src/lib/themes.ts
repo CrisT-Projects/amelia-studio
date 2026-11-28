@@ -119,6 +119,8 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   reminder_enabled: true,
   reminder_hours_before: 24,
   studio_timezone: "America/Bogota",
+  min_booking_notice_hours: 2,
+  max_booking_advance_days: 30,
   updated_at: new Date().toISOString(),
 };
 

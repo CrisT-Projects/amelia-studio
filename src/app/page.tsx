@@ -6,6 +6,7 @@ import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
 import { formatCurrency, formatDuration } from "@/lib/themes";
 import { formatTime12h, formatWorkingDaysSummary } from "@/lib/availability";
 import { BrandMark } from "@/components/BrandMark";
+import { MobileLandingNav } from "@/components/MobileLandingNav";
 import type { Service } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -44,9 +45,9 @@ export default async function HomePage() {
 
       {/* Top Navbar */}
       <header className="sticky top-0 z-30 border-b border-accent/20 bg-bg/92 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6 sm:py-4">
           <BrandMark settings={settings} size="sm" />
-          <div className="flex items-center gap-3">
+          <div className="hidden sm:flex items-center gap-3">
             <Link
               href="/login"
               className="rounded-full border border-accent/35 bg-surface px-4 py-2 text-sm font-medium text-fg transition hover:border-accent hover:bg-accent/10"
@@ -60,6 +61,7 @@ export default async function HomePage() {
               Reservar cita
             </Link>
           </div>
+          <MobileLandingNav />
         </div>
       </header>
 
@@ -110,19 +112,19 @@ export default async function HomePage() {
                   </a>
                 </div>
 
-                <div className="flex flex-wrap gap-3 pt-4 text-xs sm:text-sm">
+                <div className="flex flex-wrap gap-2 pt-3 text-xs sm:gap-3 sm:pt-4 sm:text-sm">
                   <div className="inline-flex items-center gap-2 rounded-full border border-border bg-surface/90 px-3.5 py-1.5 text-muted-fg">
-                    <Clock className="h-4 w-4 text-accent" />
+                    <Clock className="h-3.5 w-3.5 text-accent sm:h-4 sm:w-4" />
                     <span>
                       {formatWorkingDaysSummary(settings.working_days)} ·{" "}
                       {scheduleLabel}
                     </span>
                   </div>
-                  <div className="inline-flex items-center gap-2 rounded-full border border-border bg-surface/90 px-3.5 py-1.5 text-muted-fg">
+                  <div className="hidden sm:inline-flex items-center gap-2 rounded-full border border-border bg-surface/90 px-3.5 py-1.5 text-muted-fg">
                     <Calendar className="h-4 w-4 text-accent" />
                     <span>Bloques cada {settings.slot_interval_minutes} min</span>
                   </div>
-                  <div className="inline-flex items-center gap-2 rounded-full border border-border bg-surface/90 px-3.5 py-1.5 text-muted-fg">
+                  <div className="hidden md:inline-flex items-center gap-2 rounded-full border border-border bg-surface/90 px-3.5 py-1.5 text-muted-fg">
                     <CheckCircle2 className="h-4 w-4 text-accent" />
                     <span>Correo, Magic Link o Google</span>
                   </div>
