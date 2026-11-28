@@ -31,6 +31,12 @@ export async function sendNewAppointmentNotification(
     process.env.NOTIFICATION_TO_EMAIL?.trim() ||
     "yosisgamarra@gmail.com";
 
+  const baseSiteUrl = (
+    process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
+    "https://amelia-studio-nine.vercel.app"
+  ).replace(/\/+$/, "");
+  const adminUrl = `${baseSiteUrl}/admin`;
+
   const dateLabel = formatDateSpanish(payload.appointmentDate);
   const timeRange = `${formatTime12h(payload.startTime)} – ${formatTime12h(payload.endTime)}`;
   const totalFormatted = formatCurrency(
@@ -127,8 +133,20 @@ export async function sendNewAppointmentNotification(
               : ""
           }
 
-          <p style="margin:0;font-size:12px;color:#857a70;">
-            Ingresa a tu Panel Administrativo para confirmar, completar o gestionar esta cita.
+          <div style="margin-top:24px;text-align:center;">
+            <a
+              href="${escapeHtml(adminUrl)}"
+              style="display:inline-block;background:#a86434;color:#fffbf7;text-decoration:none;font-weight:600;font-size:14px;padding:12px 24px;border-radius:999px;"
+            >
+              Abrir Panel Administrativo &rarr;
+            </a>
+          </div>
+
+          <p style="margin:18px 0 0;font-size:12px;color:#857a70;text-align:center;line-height:1.5;">
+            Ingresa a tu Panel Administrativo para confirmar, completar o gestionar esta cita:<br/>
+            <a href="${escapeHtml(adminUrl)}" style="color:#a86434;text-decoration:underline;">${escapeHtml(
+              adminUrl
+            )}</a>
           </p>
         </div>
       </div>
