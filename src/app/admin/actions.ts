@@ -2,9 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentUserAndProfile } from "@/lib/queries";
+import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
+import { sendClientBookingConfirmedEmail } from "@/lib/email";
 import type {
   Appointment,
+  AppointmentAddon,
   AppointmentStatus,
   BlockedDate,
   Service,
@@ -60,6 +62,12 @@ export async function updateAppointmentStatusAction(
     await requireAdmin();
     const supabase = await createClient();
 
+    const { data: existing } = await supabase
+      .from("appointments")
+      .select("status")
+      .eq("id", appointmentId)
+      .maybeSingle();
+
     const { data, error } = await supabase
       .from("appointments")
       .update({ status })
@@ -74,9 +82,36 @@ export async function updateAppointmentStatusAction(
       };
     }
 
+    const updated = data as Appointment;
+
+    // Notify client by email when admin confirms the appointment
+    if (status === "confirmed" && existing?.status !== "confirmed") {
+      const settings = await getSiteSettings();
+      await sendClientBookingConfirmedEmail({
+        brandName: settings.brand_name,
+        clientName: updated.client_name,
+        clientEmail: updated.client_email,
+        appointmentDate: updated.appointment_date,
+        startTime: updated.start_time,
+        endTime: updated.end_time,
+        mainServiceName: updated.main_service_name,
+        mainServicePrice: Number(updated.main_service_price),
+        mainServiceDuration: updated.main_service_duration,
+        addons: Array.isArray(updated.addons)
+          ? (updated.addons as AppointmentAddon[])
+          : [],
+        totalDurationMinutes: updated.total_duration_minutes,
+        totalPrice: Number(updated.total_price),
+        currencyCode: settings.currency_code,
+        currencyLocale: settings.currency_locale,
+        notes: updated.notes,
+        studioReplyTo: settings.notification_email,
+      });
+    }
+
     revalidatePath("/admin");
     revalidatePath("/reservar");
-    return { ok: true, appointment: data as Appointment };
+    return { ok: true, appointment: updated };
   } catch (err) {
     return {
       ok: false,

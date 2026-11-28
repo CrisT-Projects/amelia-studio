@@ -4,7 +4,10 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
 import { minutesToTime, timeToMinutes } from "@/lib/availability";
-import { sendNewAppointmentNotification } from "@/lib/email";
+import {
+  sendClientBookingPendingEmail,
+  sendNewAppointmentNotification,
+} from "@/lib/email";
 import type { Appointment, AppointmentAddon, Service } from "@/lib/types";
 
 export interface CreateAppointmentInput {
@@ -132,9 +135,8 @@ export async function createAppointmentAction(
       };
     }
 
-    // Trigger automated alert email to studio admin (default yosisgamarra@gmail.com)
-    const emailResult = await sendNewAppointmentNotification({
-      toEmail: settings.notification_email,
+    // Trigger automated alert email to studio admin + pending receipt email to client
+    const sharedDetails = {
       brandName: settings.brand_name,
       clientName: profile.full_name || profile.email,
       clientEmail: profile.email,
@@ -150,7 +152,18 @@ export async function createAppointmentAction(
       currencyCode: settings.currency_code,
       currencyLocale: settings.currency_locale,
       notes: input.notes,
-    });
+    };
+
+    const [adminEmailResult] = await Promise.all([
+      sendNewAppointmentNotification({
+        ...sharedDetails,
+        toEmail: settings.notification_email,
+      }),
+      sendClientBookingPendingEmail({
+        ...sharedDetails,
+        studioReplyTo: settings.notification_email,
+      }),
+    ]);
 
     revalidatePath("/reservar");
     revalidatePath("/admin");
@@ -158,7 +171,7 @@ export async function createAppointmentAction(
     return {
       ok: true,
       appointment: inserted as Appointment,
-      emailSent: emailResult.sent,
+      emailSent: adminEmailResult.sent,
     };
   } catch (err) {
     return {
