@@ -19,8 +19,40 @@ export interface Profile {
   full_name: string;
   phone: string;
   role: UserRole;
+  birth_date?: string | null;
+  birthday_code_last_sent_year?: number | null;
   created_at: string;
   updated_at: string;
+}
+
+export type DiscountType = "percentage" | "fixed";
+
+export interface Promotion {
+  id: string;
+  code: string;
+  title: string;
+  description: string;
+  discount_type: DiscountType;
+  discount_value: number;
+  is_birthday_promo: boolean;
+  is_active: boolean;
+  valid_from: string | null;
+  valid_until: string | null;
+  max_uses: number | null;
+  uses_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Announcement {
+  id: string;
+  title: string;
+  message: string;
+  promo_id: string | null;
+  target_audience: "all_clients" | "birthday_month";
+  sent_count: number;
+  created_by: string | null;
+  created_at: string;
 }
 
 export interface SiteSettings {
@@ -117,6 +149,8 @@ export interface Appointment {
   end_time: string; // HH:MM:SS
   total_duration_minutes: number;
   total_price: number;
+  promo_code?: string | null;
+  discount_amount?: number;
   status: AppointmentStatus;
   notes: string;
   reminder_sent_at: string | null;

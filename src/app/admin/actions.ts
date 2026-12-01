@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
 import { minutesToTime, timeToMinutes } from "@/lib/availability";
+import { formatCurrency } from "@/lib/themes";
 import { formatMainServicesSummary } from "@/lib/service-sort";
 import {
   sendAdminBookingCancelledEmail,
@@ -11,6 +12,7 @@ import {
   sendClientBookingCancelledEmail,
   sendClientBookingConfirmedEmail,
   sendClientBookingPendingEmail,
+  sendPromotionalAnnouncementEmail,
   type BroadcastEmailResult,
 } from "@/lib/email";
 import {
@@ -18,10 +20,13 @@ import {
   type DispatchRemindersResult,
 } from "@/lib/reminders";
 import type {
+  Announcement,
   Appointment,
   AppointmentAddon,
   AppointmentStatus,
   BlockedDate,
+  DiscountType,
+  Promotion,
   Service,
   ServiceCategory,
   ServiceSortMode,
@@ -199,6 +204,50 @@ export async function updateAppointmentStatusAction(
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Error actualizando cita.",
+    };
+  }
+}
+
+export async function deleteCancelledAppointmentAction(
+  appointmentId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const { data: existing, error: fetchError } = await supabase
+      .from("appointments")
+      .select("id, status")
+      .eq("id", appointmentId)
+      .maybeSingle();
+
+    if (fetchError || !existing) {
+      return { ok: false, error: "No se encontró la cita seleccionada." };
+    }
+
+    if (existing.status !== "cancelled") {
+      return {
+        ok: false,
+        error: "Solo se pueden eliminar citas que estén en estado cancelado.",
+      };
+    }
+
+    const { error } = await supabase
+      .from("appointments")
+      .delete()
+      .eq("id", appointmentId);
+
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+
+    revalidatePath("/admin");
+    revalidatePath("/reservar");
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Error eliminando la cita.",
     };
   }
 }
@@ -1290,6 +1339,327 @@ export async function updateSiteSettingsAction(
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Error guardando marca y tema.",
+    };
+  }
+}
+
+export interface UpsertPromotionInput {
+  id?: string;
+  code: string;
+  title: string;
+  description: string;
+  discount_type: DiscountType;
+  discount_value: number;
+  is_birthday_promo: boolean;
+  is_active: boolean;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  max_uses?: number | null;
+}
+
+export async function getPromotionsAndAnnouncementsAction(): Promise<
+  | {
+      ok: true;
+      promotions: Promotion[];
+      announcements: Announcement[];
+      clientStats: { totalClients: number; birthdayMonthClients: number };
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const [promosRes, announcementsRes, clientsRes] = await Promise.all([
+      supabase
+        .from("promotions")
+        .select("*")
+        .order("is_birthday_promo", { ascending: false })
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("announcements")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(20),
+      supabase
+        .from("profiles")
+        .select("email, birth_date")
+        .eq("role", "client")
+        .neq("email", ""),
+    ]);
+
+    if (promosRes.error) return { ok: false, error: promosRes.error.message };
+    if (announcementsRes.error)
+      return { ok: false, error: announcementsRes.error.message };
+
+    const clients = (clientsRes.data ?? []) as {
+      email: string;
+      birth_date: string | null;
+    }[];
+    const currentMonth = new Date().getMonth() + 1;
+    const birthdayMonthClients = clients.filter(
+      (c) => c.birth_date && Number(c.birth_date.split("-")[1]) === currentMonth
+    ).length;
+
+    return {
+      ok: true,
+      promotions: (promosRes.data ?? []) as Promotion[],
+      announcements: (announcementsRes.data ?? []) as Announcement[],
+      clientStats: {
+        totalClients: clients.length,
+        birthdayMonthClients,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error cargando bonos y promociones.",
+    };
+  }
+}
+
+export async function upsertPromotionAction(
+  input: UpsertPromotionInput
+): Promise<{ ok: true; promotion: Promotion } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const cleanCode = input.code
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, "");
+    const cleanTitle = input.title.trim();
+    const numericValue = Number(input.discount_value);
+
+    if (!cleanCode || cleanCode.length < 3) {
+      return {
+        ok: false,
+        error: "El código debe tener al menos 3 letras o números.",
+      };
+    }
+    if (!cleanTitle) {
+      return { ok: false, error: "Escribe un título para el bono o promoción." };
+    }
+    if (!Number.isFinite(numericValue) || numericValue <= 0) {
+      return { ok: false, error: "Ingresa un valor de descuento mayor a 0." };
+    }
+    if (input.discount_type === "percentage" && numericValue > 100) {
+      return {
+        ok: false,
+        error: "El porcentaje de descuento no puede superar el 100%.",
+      };
+    }
+
+    const payload = {
+      code: cleanCode,
+      title: cleanTitle,
+      description: input.description.trim(),
+      discount_type: input.discount_type,
+      discount_value: numericValue,
+      is_birthday_promo: Boolean(input.is_birthday_promo),
+      is_active: Boolean(input.is_active),
+      valid_from: input.valid_from?.trim() || null,
+      valid_until: input.valid_until?.trim() || null,
+      max_uses:
+        input.max_uses && Number(input.max_uses) > 0
+          ? Math.floor(Number(input.max_uses))
+          : null,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data, error } = input.id
+      ? await supabase
+          .from("promotions")
+          .update(payload)
+          .eq("id", input.id)
+          .select("*")
+          .single()
+      : await supabase
+          .from("promotions")
+          .insert(payload)
+          .select("*")
+          .single();
+
+    if (error || !data) {
+      if (error?.message?.toLowerCase().includes("unique")) {
+        return {
+          ok: false,
+          error: `Ya existe otro bono con el código "${cleanCode}". Usa otro código.`,
+        };
+      }
+      return {
+        ok: false,
+        error: error?.message || "No se pudo guardar el bono.",
+      };
+    }
+
+    revalidatePath("/admin");
+    revalidatePath("/reservar");
+    return { ok: true, promotion: data as Promotion };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Error guardando promoción.",
+    };
+  }
+}
+
+export async function deletePromotionAction(
+  id: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+    const { error } = await supabase.from("promotions").delete().eq("id", id);
+    if (error) return { ok: false, error: error.message };
+    revalidatePath("/admin");
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Error eliminando bono.",
+    };
+  }
+}
+
+export async function sendAnnouncementAction(input: {
+  title: string;
+  message: string;
+  promoId?: string | null;
+  targetAudience: "all_clients" | "birthday_month";
+}): Promise<
+  | {
+      ok: true;
+      announcement: Announcement;
+      stats: BroadcastEmailResult;
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    const [{ profile }, settings] = await Promise.all([
+      requireAdmin(),
+      getSiteSettings(),
+    ]);
+    const supabase = await createClient();
+
+    const cleanTitle = input.title.trim();
+    const cleanMessage = input.message.trim();
+    if (!cleanTitle || !cleanMessage) {
+      return {
+        ok: false,
+        error: "Escribe un título y un mensaje para enviar el aviso.",
+      };
+    }
+
+    const { data: clientsData, error: clientsErr } = await supabase
+      .from("profiles")
+      .select("email, full_name, birth_date")
+      .eq("role", "client")
+      .neq("email", "");
+
+    if (clientsErr) return { ok: false, error: clientsErr.message };
+
+    const allClients = (clientsData ?? []) as {
+      email: string;
+      full_name: string;
+      birth_date: string | null;
+    }[];
+
+    const currentMonth = new Date().getMonth() + 1;
+    const targetRecipients =
+      input.targetAudience === "birthday_month"
+        ? allClients.filter(
+            (c) =>
+              c.birth_date &&
+              Number(c.birth_date.split("-")[1]) === currentMonth
+          )
+        : allClients;
+
+    if (targetRecipients.length === 0) {
+      return {
+        ok: false,
+        error:
+          input.targetAudience === "birthday_month"
+            ? "No hay clientas registradas que cumplan años este mes todavía."
+            : "No hay clientas registradas con correo para enviar avisos.",
+      };
+    }
+
+    let attachedPromo: Promotion | null = null;
+    if (input.promoId) {
+      const { data: promoData } = await supabase
+        .from("promotions")
+        .select("*")
+        .eq("id", input.promoId)
+        .maybeSingle();
+      if (promoData) attachedPromo = promoData as Promotion;
+    }
+
+    const promoEmailPayload = attachedPromo
+      ? {
+          code: attachedPromo.code,
+          title: attachedPromo.title,
+          discountLabel:
+            attachedPromo.discount_type === "percentage"
+              ? `${Number(attachedPromo.discount_value)}% de descuento`
+              : `${formatCurrency(
+                  Number(attachedPromo.discount_value),
+                  settings.currency_code,
+                  settings.currency_locale
+                )} de descuento`,
+          validUntil: attachedPromo.valid_until,
+        }
+      : null;
+
+    const stats = await sendPromotionalAnnouncementEmail({
+      brandName: settings.brand_name,
+      studioReplyTo: settings.notification_email,
+      title: cleanTitle,
+      message: cleanMessage,
+      promo: promoEmailPayload,
+      recipients: targetRecipients.map((r) => ({
+        email: r.email,
+        full_name: r.full_name || "Clienta",
+      })),
+    });
+
+    const { data: savedAnnouncement, error: logErr } = await supabase
+      .from("announcements")
+      .insert({
+        title: cleanTitle,
+        message: cleanMessage,
+        promo_id: attachedPromo?.id ?? null,
+        target_audience: input.targetAudience,
+        sent_count: stats.sent,
+        created_by: profile.id,
+      })
+      .select("*")
+      .single();
+
+    if (logErr || !savedAnnouncement) {
+      return {
+        ok: false,
+        error: logErr?.message || "Se envió el aviso pero no se pudo guardar en el historial.",
+      };
+    }
+
+    revalidatePath("/admin");
+    return {
+      ok: true,
+      announcement: savedAnnouncement as Announcement,
+      stats,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error enviando el aviso de promoción.",
     };
   }
 }

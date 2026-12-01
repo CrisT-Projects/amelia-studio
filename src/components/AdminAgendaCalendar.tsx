@@ -12,6 +12,7 @@ import {
   Filter,
   Loader2,
   RefreshCw,
+  Trash2,
   X,
   XCircle,
 } from "lucide-react";
@@ -48,6 +49,7 @@ interface AdminAgendaCalendarProps {
   updatingApptId: string | null;
   onStatusChange: (appointmentId: string, status: AppointmentStatus) => void;
   onReschedule: (appt: Appointment) => void;
+  onDeleteCancelled?: (appointmentId: string) => void;
 }
 
 const ALL_STATUSES: AppointmentStatus[] = [
@@ -198,11 +200,13 @@ export function AdminAgendaCalendar({
   updatingApptId,
   onStatusChange,
   onReschedule,
+  onDeleteCancelled,
 }: AdminAgendaCalendarProps) {
   const today = getLocalTodayISO();
   const [activeStatuses, setActiveStatuses] =
     useState<AppointmentStatus[]>(ALL_STATUSES);
   const [selectedMonthDate, setSelectedMonthDate] = useState<string>(anchorDate);
+  const [selectedWeekDate, setSelectedWeekDate] = useState<string>(anchorDate);
 
   const isAllStatusesActive = activeStatuses.length === ALL_STATUSES.length;
 
@@ -266,6 +270,16 @@ export function AdminAgendaCalendar({
     if (monthGrid.dates.includes(today)) return today;
     return anchorDate;
   }, [monthGrid.dates, selectedMonthDate, today, anchorDate]);
+
+  // Keep selectedWeekDate inside the visible week
+  const effectiveWeekDate = useMemo(() => {
+    if (weekDates.includes(selectedWeekDate)) return selectedWeekDate;
+    if (weekDates.includes(today)) return today;
+    return anchorDate;
+  }, [weekDates, selectedWeekDate, today, anchorDate]);
+
+  const selectedWeekAppts = appointmentsByDate.get(effectiveWeekDate) ?? [];
+  const selectedWeekBlocks = blockedByDate.get(effectiveWeekDate) ?? [];
 
   const headerTitle = useMemo(() => {
     if (granularity === "day") {
@@ -552,100 +566,261 @@ export function AdminAgendaCalendar({
             </div>
           )}
 
-          {/* ==================== WEEK VIEW ==================== */}
+          {/* ==================== WEEK VIEW (100% FIT ON MOBILE & DESKTOP) ==================== */}
           {granularity === "week" && (
-            <div className="overflow-x-auto rounded-3xl border border-border bg-surface shadow-xs">
-              <div className="grid min-w-[700px] grid-cols-7 divide-x divide-border/70">
-                {weekDates.map((iso) => {
-                  const dt = parseISO(iso);
-                  const dayLabel = new Intl.DateTimeFormat("es-CO", {
-                    weekday: "short",
-                  }).format(dt);
-                  const dayNum = dt.getDate();
-                  const isToday = iso === today;
-                  const working = isWorkingDay(iso, settings.working_days);
-                  const blocks = blockedByDate.get(iso) ?? [];
-                  const fullBlock = blocks.find((b) => !b.start_time && !b.end_time);
-                  const hourBlocks = blocks.filter((b) => b.start_time && b.end_time);
-                  const appts = appointmentsByDate.get(iso) ?? [];
+            <div className="space-y-3">
+              {/* Mobile 7-Day Full-Width Strip (Zero Horizontal Scroll) */}
+              <div className="w-full overflow-hidden rounded-3xl border border-border bg-surface shadow-xs sm:hidden">
+                <div className="grid grid-cols-7 divide-x divide-border/60">
+                  {weekDates.map((iso, idx) => {
+                    const dt = parseISO(iso);
+                    const isToday = iso === today;
+                    const isSelectedDay = iso === effectiveWeekDate;
+                    const working = isWorkingDay(iso, settings.working_days);
+                    const blocks = blockedByDate.get(iso) ?? [];
+                    const fullBlock = blocks.find(
+                      (b) => !b.start_time && !b.end_time
+                    );
+                    const appts = appointmentsByDate.get(iso) ?? [];
 
-                  return (
-                    <div
-                      key={iso}
-                      className={`flex min-h-[240px] flex-col ${
-                        !working || fullBlock ? "bg-surface-muted/45" : ""
-                      }`}
-                    >
+                    return (
                       <button
+                        key={iso}
                         type="button"
-                        onClick={() => {
-                          onNavigate(iso);
-                          onGranularityChange("day");
-                        }}
-                        className={`border-b border-border/70 px-2 py-3 text-center transition hover:bg-accent/10 cursor-pointer ${
-                          isToday ? "bg-accent/12" : ""
+                        onClick={() => setSelectedWeekDate(iso)}
+                        className={`flex min-w-0 flex-col items-center py-2.5 px-0.5 transition cursor-pointer ${
+                          isSelectedDay
+                            ? "bg-accent/12 ring-2 ring-inset ring-accent/70"
+                            : !working || fullBlock
+                            ? "bg-surface-muted/45"
+                            : ""
                         }`}
                       >
-                        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
-                          {dayLabel}
-                        </p>
-                        <p
-                          className={`mx-auto mt-1 flex h-7 w-7 items-center justify-center rounded-full text-sm font-semibold ${
-                            isToday ? "bg-accent text-accent-fg" : "text-fg"
+                        <span className="text-[10px] font-semibold uppercase text-muted-fg">
+                          {WEEKDAY_HEADERS[idx]?.short}
+                        </span>
+                        <span
+                          className={`mt-1 flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold ${
+                            isToday
+                              ? "bg-accent text-accent-fg"
+                              : isSelectedDay
+                              ? "bg-primary text-primary-fg"
+                              : "text-fg"
                           }`}
                         >
-                          {dayNum}
-                        </p>
+                          {dt.getDate()}
+                        </span>
+                        <div className="mt-1.5 flex flex-wrap items-center justify-center gap-0.5 min-h-[10px]">
+                          {fullBlock && (
+                            <span className="h-1.5 w-3 rounded-full bg-amber-400" />
+                          )}
+                          {appts.slice(0, 3).map((appt) => (
+                            <span
+                              key={appt.id}
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                STATUS_META[appt.status].dotClass
+                              }`}
+                            />
+                          ))}
+                          {appts.length > 3 && (
+                            <span className="text-[9px] font-bold leading-none text-accent">
+                              +{appts.length - 3}
+                            </span>
+                          )}
+                        </div>
                       </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-                      <div className="flex-1 space-y-1.5 p-2">
-                        {!working && (
-                          <p className="rounded-lg bg-surface-muted px-2 py-1 text-center text-[10px] text-muted-fg">
-                            No laborable
+              {/* Mobile Selected Week Day Details */}
+              <div className="rounded-3xl border border-border bg-surface p-4 shadow-xs space-y-3 sm:hidden">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-accent">
+                      Agenda del día
+                    </p>
+                    <p className="truncate text-sm font-semibold capitalize text-fg">
+                      {formatDateSpanish(effectiveWeekDate)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNavigate(effectiveWeekDate);
+                      onGranularityChange("day");
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-border bg-bg/60 px-2.5 py-1.5 text-[11px] font-medium text-fg hover:bg-surface-muted cursor-pointer"
+                  >
+                    <CalendarDays className="h-3.5 w-3.5 text-accent" />
+                    Ver horas
+                  </button>
+                </div>
+
+                {selectedWeekBlocks.length > 0 && (
+                  <div className="space-y-1">
+                    {selectedWeekBlocks.map((b) => (
+                      <p
+                        key={b.id}
+                        className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-950"
+                      >
+                        Bloqueado
+                        {b.start_time && b.end_time
+                          ? ` (${formatTime12h(b.start_time)} – ${formatTime12h(
+                              b.end_time
+                            )})`
+                          : " (día completo)"}
+                        : {b.reason}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                {selectedWeekAppts.length === 0 ? (
+                  <p className="rounded-2xl border border-dashed border-border py-4 text-center text-xs text-muted-fg">
+                    No hay citas{" "}
+                    {!isAllStatusesActive ? "con el filtro actual " : ""}para
+                    este día.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {selectedWeekAppts.map((appt) => (
+                      <button
+                        key={appt.id}
+                        type="button"
+                        onClick={() => onSelectAppointment(appt)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 text-left transition cursor-pointer ${
+                          STATUS_META[appt.status].pillClass
+                        } ${
+                          selectedAppointment?.id === appt.id
+                            ? "ring-2 ring-accent"
+                            : ""
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold">
+                            {formatTime12h(appt.start_time)} –{" "}
+                            {formatTime12h(appt.end_time)}
                           </p>
-                        )}
-                        {fullBlock && (
-                          <p className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-medium text-amber-900">
-                            Bloq: {fullBlock.reason}
+                          <p className="truncate text-xs font-semibold">
+                            {appt.client_name}
                           </p>
-                        )}
-                        {hourBlocks.map((hb) => (
+                          <p className="truncate text-[11px] opacity-80">
+                            {appt.main_service_name}
+                          </p>
+                        </div>
+                        <span className="shrink-0 text-xs font-semibold">
+                          {formatCurrency(
+                            Number(appt.total_price),
+                            settings.currency_code,
+                            settings.currency_locale
+                          )}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Desktop / Tablet 7-Column Full-Width Grid (Zero Horizontal Scroll) */}
+              <div className="hidden sm:block w-full overflow-hidden rounded-3xl border border-border bg-surface shadow-xs">
+                <div className="grid w-full grid-cols-7 divide-x divide-border/70">
+                  {weekDates.map((iso) => {
+                    const dt = parseISO(iso);
+                    const dayLabel = new Intl.DateTimeFormat("es-CO", {
+                      weekday: "short",
+                    }).format(dt);
+                    const dayNum = dt.getDate();
+                    const isToday = iso === today;
+                    const working = isWorkingDay(iso, settings.working_days);
+                    const blocks = blockedByDate.get(iso) ?? [];
+                    const fullBlock = blocks.find(
+                      (b) => !b.start_time && !b.end_time
+                    );
+                    const hourBlocks = blocks.filter(
+                      (b) => b.start_time && b.end_time
+                    );
+                    const appts = appointmentsByDate.get(iso) ?? [];
+
+                    return (
+                      <div
+                        key={iso}
+                        className={`flex min-w-0 min-h-[240px] flex-col ${
+                          !working || fullBlock ? "bg-surface-muted/45" : ""
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onNavigate(iso);
+                            onGranularityChange("day");
+                          }}
+                          className={`border-b border-border/70 px-1 py-2.5 text-center transition hover:bg-accent/10 cursor-pointer ${
+                            isToday ? "bg-accent/12" : ""
+                          }`}
+                        >
+                          <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-fg truncate">
+                            {dayLabel}
+                          </p>
                           <p
-                            key={hb.id}
-                            className="rounded-lg border border-dashed border-amber-300 bg-amber-50/70 px-2 py-1 text-[10px] text-amber-900"
-                          >
-                            {formatTime12h(hb.start_time!)}–
-                            {formatTime12h(hb.end_time!)} ({hb.reason})
-                          </p>
-                        ))}
-                        {appts.map((appt) => (
-                          <button
-                            key={appt.id}
-                            type="button"
-                            onClick={() => onSelectAppointment(appt)}
-                            className={`w-full rounded-xl border p-2 text-left transition cursor-pointer ${
-                              STATUS_META[appt.status].pillClass
-                            } ${
-                              selectedAppointment?.id === appt.id
-                                ? "ring-2 ring-accent"
-                                : ""
+                            className={`mx-auto mt-1 flex h-7 w-7 items-center justify-center rounded-full text-sm font-semibold ${
+                              isToday ? "bg-accent text-accent-fg" : "text-fg"
                             }`}
                           >
-                            <p className="text-[10px] font-bold">
-                              {formatTime12h(appt.start_time)}
+                            {dayNum}
+                          </p>
+                        </button>
+
+                        <div className="flex-1 min-w-0 space-y-1.5 p-1.5 lg:p-2">
+                          {!working && (
+                            <p className="truncate rounded-lg bg-surface-muted px-1.5 py-1 text-center text-[10px] text-muted-fg">
+                              No laborable
                             </p>
-                            <p className="truncate text-[11px] font-semibold">
-                              {appt.client_name}
+                          )}
+                          {fullBlock && (
+                            <p className="truncate rounded-lg border border-amber-300 bg-amber-50 px-1.5 py-1 text-[10px] font-medium text-amber-900">
+                              Bloq: {fullBlock.reason}
                             </p>
-                            <p className="truncate text-[10px] opacity-80">
-                              {appt.main_service_name}
+                          )}
+                          {hourBlocks.map((hb) => (
+                            <p
+                              key={hb.id}
+                              className="truncate rounded-lg border border-dashed border-amber-300 bg-amber-50/70 px-1.5 py-1 text-[10px] text-amber-900"
+                            >
+                              {formatTime12h(hb.start_time!).replace(" ", "")}–
+                              {formatTime12h(hb.end_time!).replace(" ", "")}
                             </p>
-                          </button>
-                        ))}
+                          ))}
+                          {appts.map((appt) => (
+                            <button
+                              key={appt.id}
+                              type="button"
+                              onClick={() => onSelectAppointment(appt)}
+                              className={`w-full min-w-0 rounded-xl border p-1.5 text-left transition cursor-pointer ${
+                                STATUS_META[appt.status].pillClass
+                              } ${
+                                selectedAppointment?.id === appt.id
+                                  ? "ring-2 ring-accent"
+                                  : ""
+                              }`}
+                            >
+                              <p className="truncate text-[10px] font-bold">
+                                {formatTime12h(appt.start_time)}
+                              </p>
+                              <p className="truncate text-[11px] font-semibold">
+                                {appt.client_name}
+                              </p>
+                              <p className="truncate text-[10px] opacity-80">
+                                {appt.main_service_name}
+                              </p>
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}
@@ -985,14 +1160,27 @@ export function AdminAgendaCalendar({
               )}
 
               {selectedAppointment.status === "cancelled" && (
-                <button
-                  type="button"
-                  onClick={() => onReschedule(selectedAppointment)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-fg shadow-2xs hover:opacity-90 transition cursor-pointer"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Reagendar
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onReschedule(selectedAppointment)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-fg shadow-2xs hover:opacity-90 transition cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Reagendar
+                  </button>
+                  {onDeleteCancelled && (
+                    <button
+                      type="button"
+                      disabled={updatingApptId === selectedAppointment.id}
+                      onClick={() => onDeleteCancelled(selectedAppointment.id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Eliminar
+                    </button>
+                  )}
+                </>
               )}
             </div>
 

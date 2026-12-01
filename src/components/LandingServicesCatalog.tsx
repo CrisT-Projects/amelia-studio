@@ -37,12 +37,12 @@ export function LandingServicesCatalog({
           {sortedMain.map((service) => (
             <div
               key={service.id}
-              className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-border bg-surface p-5 shadow-xs transition duration-200 hover:-translate-y-0.5 hover:border-accent/60 hover:shadow-lg"
+              className="group relative flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border border-border bg-surface p-5 shadow-xs transition duration-200 hover:-translate-y-0.5 hover:border-accent/60 hover:shadow-lg"
             >
               <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-accent/80 via-accent to-accent/30 opacity-75 transition group-hover:opacity-100" />
-              <div className="pt-1">
+              <div className="pt-1 min-w-0">
                 <div className="flex items-start justify-between gap-3">
-                  <h3 className="font-semibold text-fg group-hover:text-accent transition">
+                  <h3 className="min-w-0 break-words font-semibold text-fg group-hover:text-accent transition">
                     {service.name}
                   </h3>
                   <span className="shrink-0 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent">
@@ -50,7 +50,7 @@ export function LandingServicesCatalog({
                   </span>
                 </div>
                 {service.description && (
-                  <p className="mt-2.5 text-sm text-muted-fg leading-relaxed">
+                  <p className="mt-2.5 break-words text-sm text-muted-fg leading-relaxed">
                     {service.description}
                   </p>
                 )}

@@ -789,3 +789,306 @@ export async function sendBlockedScheduleBroadcastEmail(
 
   return { total: uniqueRecipients.length, sent, failed };
 }
+
+export interface AppointmentChangeItem {
+  field: string;
+  before: string;
+  after: string;
+}
+
+export interface ModifiedAppointmentAdminEmailPayload
+  extends AppointmentEmailDetails {
+  toEmail: string;
+  wasConfirmed: boolean;
+  changes: AppointmentChangeItem[];
+}
+
+/**
+ * Sent to the studio admin when a client modifies an existing booking.
+ * Highlights clearly that it was modified, lists every Before -> After change,
+ * and asks for fresh confirmation.
+ */
+export async function sendAppointmentModifiedAdminEmail(
+  payload: ModifiedAppointmentAdminEmailPayload
+) {
+  const adminUrl = `${getBaseSiteUrl()}/admin`;
+  const subject = `CITA MODIFICADA${
+    payload.wasConfirmed ? " (estaba confirmada)" : ""
+  } — ${payload.clientName} (${payload.appointmentDate})`;
+
+  const diffRowsHtml =
+    payload.changes.length > 0
+      ? payload.changes
+          .map(
+            (c) => `
+              <tr>
+                <td style="padding:8px 10px;border-bottom:1px solid #efe3d5;font-weight:600;color:#6f5b4c;font-size:13px;width:28%;">${escapeHtml(
+                  c.field
+                )}</td>
+                <td style="padding:8px 10px;border-bottom:1px solid #efe3d5;color:#9b2c2c;text-decoration:line-through;font-size:13px;width:36%;">${escapeHtml(
+                  c.before
+                )}</td>
+                <td style="padding:8px 10px;border-bottom:1px solid #efe3d5;color:#14532d;font-weight:600;font-size:13px;width:36%;">${escapeHtml(
+                  c.after
+                )}</td>
+              </tr>
+            `
+          )
+          .join("")
+      : `<tr><td colspan="3" style="padding:10px;font-size:13px;color:#6f5b4c;">La clienta actualizó su reserva y requiere nueva confirmación.</td></tr>`;
+
+  const html = `
+    <div style="font-family:'Helvetica Neue',Arial,sans-serif;background:#f6efe7;padding:32px 16px;color:#1b1410;">
+      <div style="max-width:580px;margin:0 auto;background:#ffffff;border:1px solid #decbb6;border-radius:16px;overflow:hidden;">
+        <div style="height:6px;background:linear-gradient(90deg,#1c1410,#a86434);"></div>
+        <div style="background:#1c1410;color:#fcf7f1;padding:24px 28px;">
+          <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">Cita Modificada · Nueva Confirmación Requerida</p>
+          <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.12em;">${escapeHtml(
+            payload.brandName
+          )}</h1>
+        </div>
+        <div style="padding:28px;">
+          <div style="display:inline-block;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-size:12px;font-weight:600;padding:5px 12px;border-radius:999px;margin-bottom:16px;">
+            ✏️ Cita modificada por la clienta${
+              payload.wasConfirmed ? " · Estaba confirmada" : ""
+            }
+          </div>
+
+          <p style="margin:0 0 18px;font-size:15px;color:#4a433d;line-height:1.55;">
+            <strong>${escapeHtml(
+              payload.clientName
+            )}</strong> modificó su reserva. La cita pasó automáticamente a estado <strong>Pendiente por confirmar</strong> hasta que la revises y apruebes nuevamente.
+          </p>
+
+          <p style="margin:0 0 8px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.14em;color:#a86434;">
+            Cambios realizados
+          </p>
+          <table style="width:100%;border-collapse:collapse;margin-bottom:22px;background:#fcf7f1;border:1px solid #efe3d5;border-radius:10px;overflow:hidden;">
+            <thead>
+              <tr style="background:#f4e8da;text-align:left;">
+                <th style="padding:8px 10px;font-size:11px;text-transform:uppercase;color:#6f5b4c;">Campo</th>
+                <th style="padding:8px 10px;font-size:11px;text-transform:uppercase;color:#6f5b4c;">Antes</th>
+                <th style="padding:8px 10px;font-size:11px;text-transform:uppercase;color:#6f5b4c;">Ahora</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${diffRowsHtml}
+            </tbody>
+          </table>
+
+          <p style="margin:0 0 8px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.14em;color:#6f5b4c;">
+            Resumen actualizado de la cita
+          </p>
+          ${renderSummaryRows(payload, true)}
+
+          ${renderActionButton(adminUrl, "Revisar y confirmar en Panel Admin")}
+        </div>
+      </div>
+    </div>
+  `;
+
+  return sendEmail({
+    to: payload.toEmail,
+    replyTo: payload.clientEmail,
+    brandName: payload.brandName,
+    subject,
+    html,
+  });
+}
+
+/** Sent to the client when they modify their booking, reminding them it needs re-confirmation. */
+export async function sendAppointmentModifiedClientEmail(
+  payload: ClientNotificationEmailPayload
+) {
+  if (!payload.clientEmail?.trim()) {
+    return { sent: false, reason: "missing_client_email" };
+  }
+
+  const myAppointmentsUrl = `${getBaseSiteUrl()}/reservar?tab=history`;
+  const firstName = payload.clientName.trim().split(" ")[0] || "Hola";
+  const subject = `Modificación recibida (pendiente por confirmar) — ${payload.brandName}`;
+
+  const html = `
+    <div style="font-family:'Helvetica Neue',Arial,sans-serif;background:#f6efe7;padding:32px 16px;color:#1b1410;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #decbb6;border-radius:16px;overflow:hidden;">
+        <div style="height:6px;background:linear-gradient(90deg,#1c1410,#a86434);"></div>
+        <div style="background:#1c1410;color:#fcf7f1;padding:24px 28px;">
+          <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">Reserva Modificada</p>
+          <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.12em;">${escapeHtml(
+            payload.brandName
+          )}</h1>
+        </div>
+        <div style="padding:28px;">
+          <div style="display:inline-block;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-size:12px;font-weight:600;padding:5px 12px;border-radius:999px;margin-bottom:16px;">
+            ⏳ Pendiente por nueva confirmación
+          </div>
+
+          <p style="margin:0 0 18px;font-size:15px;color:#4a433d;line-height:1.55;">
+            ¡Hola <strong>${escapeHtml(firstName)}</strong>! Recibimos los cambios de tu cita en <strong>${escapeHtml(
+              payload.brandName
+            )}</strong>. Como tu reserva fue modificada, la enviamos nuevamente al estudio para su confirmación. Te avisaremos por correo en cuanto sea confirmada.
+          </p>
+
+          ${renderSummaryRows(payload, false)}
+
+          ${renderActionButton(myAppointmentsUrl, "Ver mis citas")}
+        </div>
+      </div>
+    </div>
+  `;
+
+  return sendEmail({
+    to: payload.clientEmail.trim(),
+    replyTo: payload.studioReplyTo,
+    brandName: payload.brandName,
+    subject,
+    html,
+  });
+}
+
+export interface PromoAnnouncementEmailPayload {
+  brandName: string;
+  studioReplyTo?: string;
+  title: string;
+  message: string;
+  promo?: {
+    code: string;
+    title: string;
+    discountLabel: string;
+    validUntil?: string | null;
+  } | null;
+  recipients: { email: string; full_name: string }[];
+}
+
+/** Sends a branded promotional notice / voucher campaign to registered clients. */
+export async function sendPromotionalAnnouncementEmail(
+  payload: PromoAnnouncementEmailPayload
+): Promise<BroadcastEmailResult> {
+  const uniqueRecipients = Array.from(
+    new Map(
+      payload.recipients
+        .filter((r) => r.email && r.email.includes("@"))
+        .map((r) => [r.email.trim().toLowerCase(), r])
+    ).values()
+  );
+
+  if (uniqueRecipients.length === 0) {
+    return { total: 0, sent: 0, failed: 0 };
+  }
+
+  const bookingUrl = `${getBaseSiteUrl()}/reservar`;
+  const subject = `${payload.title} — ${payload.brandName}`;
+
+  const promoBoxHtml = payload.promo
+    ? `
+      <div style="margin:20px 0;padding:18px 20px;border:2px dashed #a86434;border-radius:14px;background:#fcf7f1;text-align:center;">
+        <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:0.18em;text-transform:uppercase;color:#a86434;">
+          ${escapeHtml(payload.promo.title)}
+        </p>
+        <p style="margin:8px 0 6px;font-size:26px;font-weight:700;letter-spacing:0.14em;color:#1c1410;">
+          ${escapeHtml(payload.promo.code)}
+        </p>
+        <p style="margin:0;font-size:14px;font-weight:600;color:#8c4f24;">
+          ${escapeHtml(payload.promo.discountLabel)}
+        </p>
+        ${
+          payload.promo.validUntil
+            ? `<p style="margin:6px 0 0;font-size:12px;color:#6f5b4c;">Válido hasta el ${escapeHtml(
+                payload.promo.validUntil
+              )}</p>`
+            : ""
+        }
+      </div>
+    `
+    : "";
+
+  const formattedMessage = escapeHtml(payload.message).replace(/\n/g, "<br/>");
+
+  const buildHtml = (fullName: string) => {
+    const firstName = fullName.trim().split(" ")[0] || "Hola";
+    return `
+      <div style="font-family:'Helvetica Neue',Arial,sans-serif;background:#f6efe7;padding:32px 16px;color:#1b1410;">
+        <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #decbb6;border-radius:16px;overflow:hidden;">
+          <div style="height:6px;background:linear-gradient(90deg,#1c1410,#a86434);"></div>
+          <div style="background:#1c1410;color:#fcf7f1;padding:24px 28px;">
+            <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">Promoción Especial</p>
+            <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.12em;">${escapeHtml(
+              payload.brandName
+            )}</h1>
+          </div>
+          <div style="padding:28px;">
+            <h2 style="margin:0 0 12px;font-size:20px;color:#1b1410;">${escapeHtml(
+              payload.title
+            )}</h2>
+            <p style="margin:0 0 14px;font-size:15px;color:#4a433d;line-height:1.6;">
+              ¡Hola <strong>${escapeHtml(firstName)}</strong>!
+            </p>
+            <p style="margin:0 0 16px;font-size:14px;color:#4a433d;line-height:1.6;">
+              ${formattedMessage}
+            </p>
+
+            ${promoBoxHtml}
+
+            ${renderActionButton(bookingUrl, "Agendar mi cita ahora")}
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
+  let sent = 0;
+  let failed = 0;
+
+  const smtpUser = process.env.SMTP_USER?.trim();
+  const smtpPass = process.env.SMTP_PASS?.replace(/\s+/g, "").trim();
+
+  if (smtpUser && smtpPass) {
+    const smtpHost = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
+    const smtpPort = Number(process.env.SMTP_PORT || 465);
+    const transporter = nodemailer.createTransport({
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpPort === 465,
+      auth: { user: smtpUser, pass: smtpPass },
+    });
+    const fromHeader =
+      process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
+      `${payload.brandName} <${smtpUser}>`;
+
+    const batchSize = 5;
+    for (let i = 0; i < uniqueRecipients.length; i += batchSize) {
+      const batch = uniqueRecipients.slice(i, i + batchSize);
+      const results = await Promise.allSettled(
+        batch.map((recipient) =>
+          transporter.sendMail({
+            from: fromHeader,
+            to: recipient.email.trim(),
+            replyTo: payload.studioReplyTo,
+            subject,
+            html: buildHtml(recipient.full_name || "Clienta"),
+          })
+        )
+      );
+      for (const r of results) {
+        if (r.status === "fulfilled") sent += 1;
+        else failed += 1;
+      }
+    }
+
+    return { total: uniqueRecipients.length, sent, failed };
+  }
+
+  for (const recipient of uniqueRecipients) {
+    const res = await sendEmail({
+      to: recipient.email.trim(),
+      replyTo: payload.studioReplyTo,
+      brandName: payload.brandName,
+      subject,
+      html: buildHtml(recipient.full_name || "Clienta"),
+    });
+    if (res.sent) sent += 1;
+    else failed += 1;
+  }
+
+  return { total: uniqueRecipients.length, sent, failed };
+}

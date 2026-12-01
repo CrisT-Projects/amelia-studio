@@ -20,6 +20,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Gift,
   List,
   Loader2,
   LogOut,
@@ -41,6 +42,7 @@ import {
   WEEKDAYS_ES,
   formatDateSpanish,
   formatTime12h,
+  formatWorkingDaysSummary,
   getLocalTodayISO,
 } from "@/lib/availability";
 import {
@@ -56,6 +58,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { AddToCalendarButton } from "@/components/AddToCalendarButton";
 import { AdminAnalyticsPanel } from "@/components/AdminAnalyticsPanel";
 import { AdminBookingModal } from "@/components/AdminBookingModal";
+import { AdminPromotionsPanel } from "@/components/AdminPromotionsPanel";
 import { ShareStudioModal } from "@/components/ShareStudioModal";
 import { ServiceSortControl } from "@/components/ServiceSortControl";
 import {
@@ -66,9 +69,11 @@ import {
 import {
   addBlockedDateRangeAction,
   addBlockedTimeRangeAction,
+  deleteCancelledAppointmentAction,
   deleteServiceAction,
   getAppointmentsByDateAction,
   getAppointmentsInRangeAction,
+  getPromotionsAndAnnouncementsAction,
   getVisitAnalyticsAction,
   notifyClientsAboutBlockAction,
   removeBlockedDateAction,
@@ -82,10 +87,12 @@ import {
   upsertServiceAction,
 } from "@/app/admin/actions";
 import type {
+  Announcement,
   Appointment,
   AppointmentStatus,
   BlockedDate,
   Profile,
+  Promotion,
   Service,
   ServiceCategory,
   ServiceSortMode,
@@ -94,12 +101,19 @@ import type {
   VisitAnalyticsSummary,
 } from "@/lib/types";
 
-type AdminTab = "agenda" | "services" | "schedule" | "analytics" | "branding";
+type AdminTab =
+  | "agenda"
+  | "services"
+  | "schedule"
+  | "promotions"
+  | "analytics"
+  | "branding";
 
 const ADMIN_TABS: { id: AdminTab; label: string; icon: typeof Calendar }[] = [
   { id: "agenda", label: "Agenda", icon: Calendar },
   { id: "services", label: "Servicios", icon: Scissors },
   { id: "schedule", label: "Horarios y Bloqueos", icon: CalendarOff },
+  { id: "promotions", label: "Bonos y Avisos", icon: Gift },
   { id: "analytics", label: "Estadísticas", icon: BarChart3 },
   { id: "branding", label: "Marca y Tema", icon: Palette },
 ];
@@ -175,9 +189,23 @@ export function AdminDashboard({
   const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null);
   const [shareModalOpen, setShareModalOpen] = useState<boolean>(false);
 
-  // ==================== ANALYTICS STATE ====================
+  // ==================== ANALYTICS & PROMOTIONS STATE ====================
   const [analytics, setAnalytics] = useState<VisitAnalyticsSummary | null>(null);
   const [loadingAnalytics, setLoadingAnalytics] = useState<boolean>(false);
+
+  const [promotions, setPromotions] = useState<Promotion[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [promoClientStats, setPromoClientStats] = useState({
+    totalClients: 0,
+    birthdayMonthClients: 0,
+  });
+  const [promosLoaded, setPromosLoaded] = useState<boolean>(false);
+  const [loadingPromos, setLoadingPromos] = useState<boolean>(false);
+
+  // Collapsible accordion state for Horarios y Bloqueos
+  const [openScheduleSection, setOpenScheduleSection] = useState<
+    "hours" | "notice" | "reminders" | "blocks" | null
+  >(null);
 
   // ==================== SERVICES INLINE CRUD STATE ====================
   const [services, setServices] = useState<Service[]>(initialServices);
@@ -308,11 +336,28 @@ export function AdminDashboard({
     setLoadingAnalytics(false);
   }
 
+  async function loadPromotions() {
+    setLoadingPromos(true);
+    const res = await getPromotionsAndAnnouncementsAction();
+    if (res.ok) {
+      setPromotions(res.promotions);
+      setAnnouncements(res.announcements);
+      setPromoClientStats(res.clientStats);
+      setPromosLoaded(true);
+    } else {
+      notify("error", res.error);
+    }
+    setLoadingPromos(false);
+  }
+
   function handleSelectTab(tab: AdminTab) {
     setActiveTab(tab);
     setMobileNavOpen(false);
     if (tab === "analytics" && !analytics && !loadingAnalytics) {
       loadAnalytics();
+    }
+    if (tab === "promotions" && !promosLoaded && !loadingPromos) {
+      loadPromotions();
     }
   }
 
@@ -417,6 +462,32 @@ export function AdminDashboard({
       notify("success", "Estado de la cita actualizado correctamente.");
     } else {
       notify("error", res.error);
+    }
+    setUpdatingApptId(null);
+  }
+
+  async function handleDeleteCancelledAppointment(appointmentId: string) {
+    if (
+      !window.confirm(
+        "¿Seguro que deseas eliminar permanentemente esta cita cancelada?"
+      )
+    ) {
+      return;
+    }
+
+    setUpdatingApptId(appointmentId);
+    const res = await deleteCancelledAppointmentAction(appointmentId);
+    if (!res.ok) {
+      notify("error", res.error);
+    } else {
+      setAppointments((prev) => prev.filter((a) => a.id !== appointmentId));
+      setCalendarAppointments((prev) =>
+        prev.filter((a) => a.id !== appointmentId)
+      );
+      if (selectedCalAppt?.id === appointmentId) {
+        setSelectedCalAppt(null);
+      }
+      notify("success", "Cita cancelada eliminada correctamente.");
     }
     setUpdatingApptId(null);
   }
@@ -1085,7 +1156,7 @@ export function AdminDashboard({
   }
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-screen flex flex-col overflow-x-hidden">
       <div className="h-1.5 w-full bg-gradient-to-r from-primary via-accent to-accent/70" />
       {/* Minimalist Responsive Navbar */}
       <header className="sticky top-0 z-30 border-b border-accent/20 bg-bg/92 backdrop-blur-md">
@@ -1385,6 +1456,7 @@ export function AdminDashboard({
                 updatingApptId={updatingApptId}
                 onStatusChange={handleStatusChange}
                 onReschedule={openRescheduleModal}
+                onDeleteCancelled={handleDeleteCancelledAppointment}
               />
             ) : (
               <>
@@ -1574,14 +1646,27 @@ export function AdminDashboard({
                             )}
 
                             {appt.status === "cancelled" && (
-                              <button
-                                type="button"
-                                onClick={() => openRescheduleModal(appt)}
-                                className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg shadow-2xs hover:opacity-90 transition cursor-pointer"
-                              >
-                                <RefreshCw className="h-3.5 w-3.5" />
-                                Reagendar
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openRescheduleModal(appt)}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg shadow-2xs hover:opacity-90 transition cursor-pointer"
+                                >
+                                  <RefreshCw className="h-3.5 w-3.5" />
+                                  Reagendar
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={updatingApptId === appt.id}
+                                  onClick={() =>
+                                    handleDeleteCancelledAppointment(appt.id)
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-800 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Eliminar
+                                </button>
+                              </>
                             )}
 
                             {appt.status === "confirmed" && (
@@ -1677,13 +1762,13 @@ export function AdminDashboard({
                   ) : (
                     <div
                       key={service.id}
-                      className={`flex items-start justify-between gap-3 rounded-2xl border border-border bg-surface p-4 transition hover:border-accent/50 ${
+                      className={`flex min-w-0 items-start justify-between gap-2.5 rounded-2xl border border-border bg-surface p-3.5 sm:p-4 transition hover:border-accent/50 ${
                         !service.is_active ? "opacity-60" : ""
                       }`}
                     >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <p className="font-semibold text-sm text-fg">
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-semibold text-sm text-fg break-words">
                             {service.name}
                           </p>
                           {!service.is_active && (
@@ -1693,7 +1778,7 @@ export function AdminDashboard({
                           )}
                         </div>
                         {service.description && (
-                          <p className="text-xs text-muted-fg">
+                          <p className="text-xs text-muted-fg break-words">
                             {service.description}
                           </p>
                         )}
@@ -1766,13 +1851,13 @@ export function AdminDashboard({
                   ) : (
                     <div
                       key={service.id}
-                      className={`flex items-start justify-between gap-3 rounded-2xl border border-border bg-surface p-4 transition hover:border-accent/50 ${
+                      className={`flex min-w-0 items-start justify-between gap-2.5 rounded-2xl border border-border bg-surface p-3.5 sm:p-4 transition hover:border-accent/50 ${
                         !service.is_active ? "opacity-60" : ""
                       }`}
                     >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <p className="font-semibold text-sm text-fg">
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-semibold text-sm text-fg break-words">
                             {service.name}
                           </p>
                           {service.allow_quantity && (
@@ -1787,7 +1872,7 @@ export function AdminDashboard({
                           )}
                         </div>
                         {service.description && (
-                          <p className="text-xs text-muted-fg">
+                          <p className="text-xs text-muted-fg break-words">
                             {service.description}
                           </p>
                         )}
@@ -1848,103 +1933,162 @@ export function AdminDashboard({
           </section>
         )}
 
-        {/* ==================== TAB 3: SCHEDULE, NOTICE, REMINDERS & BLOCKS ==================== */}
+        {/* ==================== TAB 3: SCHEDULE, NOTICE, REMINDERS & BLOCKS (COLLAPSIBLE ACCORDIONS) ==================== */}
         {activeTab === "schedule" && (
-          <section className="mt-6 space-y-6 sm:mt-8">
-            <form
-              onSubmit={handleSaveScheduleAndReminders}
-              className="rounded-3xl border border-accent/30 bg-surface p-5 sm:p-6 shadow-xs space-y-6"
-            >
-              <div className="grid gap-6 lg:grid-cols-12">
-                {/* Left: Working Days & Hours */}
-                <div className="space-y-4 lg:col-span-6">
-                  <div>
-                    <h2 className="font-display text-2xl font-semibold text-fg">
-                      Días y Horario Laboral
-                    </h2>
-                    <p className="mt-1 text-xs text-muted-fg">
-                      Elige qué días atiendes y el rango horario de servicio.
+          <section className="mt-6 space-y-3.5 sm:mt-8">
+            <form onSubmit={handleSaveScheduleAndReminders} className="space-y-3.5">
+              {/* Accordion 1: Días y Horario Laboral */}
+              <div className="overflow-hidden rounded-3xl border border-border bg-surface shadow-xs">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenScheduleSection((prev) =>
+                      prev === "hours" ? null : "hours"
+                    )
+                  }
+                  className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition hover:bg-surface-muted/40 cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Clock className="h-4 w-4 text-accent shrink-0" />
+                      <h2 className="font-display text-xl sm:text-2xl font-semibold text-fg">
+                        Días y Horario Laboral
+                      </h2>
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted-fg truncate">
+                      {formatWorkingDaysSummary(workingDays)} ·{" "}
+                      {formatTime12h(`${workStart}:00`)} –{" "}
+                      {formatTime12h(`${workEnd}:00`)} · Bloques {slotInterval} min
                     </p>
                   </div>
+                  <ChevronDown
+                    className={`h-5 w-5 shrink-0 text-muted-fg transition ${
+                      openScheduleSection === "hours" ? "rotate-180 text-accent" : ""
+                    }`}
+                  />
+                </button>
 
-                  <div>
-                    <label className="mb-2 block text-xs font-medium text-muted-fg">
-                      Días que laboras
-                    </label>
-                    <div className="flex flex-wrap gap-1.5 sm:gap-2">
-                      {WEEKDAYS_ES.map((w) => {
-                        const active = workingDays.includes(w.day);
-                        return (
-                          <button
-                            key={w.day}
-                            type="button"
-                            onClick={() => toggleWorkingDay(w.day)}
-                            className={`rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
-                              active
-                                ? "border-accent bg-accent text-accent-fg shadow-2xs"
-                                : "border-border bg-bg/50 text-muted-fg hover:border-accent/50 hover:text-fg"
-                            }`}
-                          >
-                            {w.short}
-                          </button>
-                        );
-                      })}
+                {openScheduleSection === "hours" && (
+                  <div className="space-y-4 border-t border-border/70 px-5 py-5">
+                    <div>
+                      <label className="mb-2 block text-xs font-medium text-muted-fg">
+                        Días que laboras
+                      </label>
+                      <div className="flex flex-wrap gap-1.5 sm:gap-2">
+                        {WEEKDAYS_ES.map((w) => {
+                          const active = workingDays.includes(w.day);
+                          return (
+                            <button
+                              key={w.day}
+                              type="button"
+                              onClick={() => toggleWorkingDay(w.day)}
+                              className={`rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
+                                active
+                                  ? "border-accent bg-accent text-accent-fg shadow-2xs"
+                                  : "border-border bg-bg/50 text-muted-fg hover:border-accent/50 hover:text-fg"
+                              }`}
+                            >
+                              {w.short}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-muted-fg">
-                        Inicio
-                      </label>
-                      <input
-                        type="time"
-                        value={workStart}
-                        onChange={(e) => setWorkStart(e.target.value)}
-                        className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
-                      />
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-muted-fg">
+                          Inicio
+                        </label>
+                        <input
+                          type="time"
+                          value={workStart}
+                          onChange={(e) => setWorkStart(e.target.value)}
+                          className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-muted-fg">
+                          Cierre
+                        </label>
+                        <input
+                          type="time"
+                          value={workEnd}
+                          onChange={(e) => setWorkEnd(e.target.value)}
+                          className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
+                        />
+                      </div>
+                      <div className="col-span-2 sm:col-span-1">
+                        <label className="mb-1 block text-xs font-medium text-muted-fg">
+                          Bloques
+                        </label>
+                        <select
+                          value={slotInterval}
+                          onChange={(e) => setSlotInterval(Number(e.target.value))}
+                          className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
+                        >
+                          <option value={15}>15 min</option>
+                          <option value={30}>30 min</option>
+                          <option value={60}>60 min</option>
+                        </select>
+                      </div>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-muted-fg">
-                        Cierre
-                      </label>
-                      <input
-                        type="time"
-                        value={workEnd}
-                        onChange={(e) => setWorkEnd(e.target.value)}
-                        className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
-                      />
-                    </div>
-                    <div className="col-span-2 sm:col-span-1">
-                      <label className="mb-1 block text-xs font-medium text-muted-fg">
-                        Bloques
-                      </label>
-                      <select
-                        value={slotInterval}
-                        onChange={(e) => setSlotInterval(Number(e.target.value))}
-                        className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg"
+
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="submit"
+                        disabled={isPending}
+                        className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
                       >
-                        <option value={15}>15 min</option>
-                        <option value={30}>30 min</option>
-                        <option value={60}>60 min</option>
-                      </select>
+                        {isPending ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        )}
+                        Guardar horario
+                      </button>
                     </div>
                   </div>
-                </div>
+                )}
+              </div>
 
-                {/* Right: Client Advance Notice Window + Automatic Reminders */}
-                <div className="space-y-5 border-t border-border/70 pt-5 lg:col-span-6 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
-                  {/* Min & Max Advance Notice */}
-                  <div className="space-y-3">
-                    <div>
-                      <h2 className="font-display text-2xl font-semibold text-fg">
+              {/* Accordion 2: Antelación para Clientas */}
+              <div className="overflow-hidden rounded-3xl border border-border bg-surface shadow-xs">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenScheduleSection((prev) =>
+                      prev === "notice" ? null : "notice"
+                    )
+                  }
+                  className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition hover:bg-surface-muted/40 cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Calendar className="h-4 w-4 text-accent shrink-0" />
+                      <h2 className="font-display text-xl sm:text-2xl font-semibold text-fg">
                         Antelación para Clientas
                       </h2>
-                      <p className="mt-0.5 text-xs text-muted-fg">
-                        Controla con cuánto tiempo mínimo y máximo pueden agendar
-                        o reagendar. <strong>Tú como admin no tienes límites.</strong>
-                      </p>
                     </div>
+                    <p className="mt-0.5 text-xs text-muted-fg truncate">
+                      Mínimo {minNoticeHours === 0 ? "inmediato" : `${minNoticeHours} h`} · Máximo{" "}
+                      {maxAdvanceDays} días (admin sin límite)
+                    </p>
+                  </div>
+                  <ChevronDown
+                    className={`h-5 w-5 shrink-0 text-muted-fg transition ${
+                      openScheduleSection === "notice" ? "rotate-180 text-accent" : ""
+                    }`}
+                  />
+                </button>
+
+                {openScheduleSection === "notice" && (
+                  <div className="space-y-4 border-t border-border/70 px-5 py-5">
+                    <p className="text-xs text-muted-fg">
+                      Controla con cuánto tiempo mínimo y máximo pueden agendar,
+                      modificar o reagendar tus clientas.{" "}
+                      <strong>Tú como admin no tienes límites.</strong>
+                    </p>
 
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="rounded-2xl border border-border bg-bg/35 p-3 space-y-2">
@@ -2015,16 +2159,66 @@ export function AdminDashboard({
                         />
                       </div>
                     </div>
-                  </div>
 
-                  {/* Reminders */}
-                  <div className="space-y-3 border-t border-border/70 pt-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="font-display text-xl font-semibold text-fg flex items-center gap-2">
-                        <Bell className="h-4 w-4 text-accent" />
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="submit"
+                        disabled={isPending}
+                        className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isPending ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        )}
+                        Guardar antelación
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Accordion 3: Recordatorios por Correo */}
+              <div className="overflow-hidden rounded-3xl border border-border bg-surface shadow-xs">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenScheduleSection((prev) =>
+                      prev === "reminders" ? null : "reminders"
+                    )
+                  }
+                  className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition hover:bg-surface-muted/40 cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Bell className="h-4 w-4 text-accent shrink-0" />
+                      <h2 className="font-display text-xl sm:text-2xl font-semibold text-fg">
                         Recordatorios por Correo
-                      </h3>
-                      <label className="inline-flex items-center gap-2 text-xs font-medium text-fg cursor-pointer">
+                      </h2>
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted-fg truncate">
+                      {reminderEnabled
+                        ? `Activos · ${reminderHours} h antes de la cita`
+                        : "Pausados"}
+                    </p>
+                  </div>
+                  <ChevronDown
+                    className={`h-5 w-5 shrink-0 text-muted-fg transition ${
+                      openScheduleSection === "reminders"
+                        ? "rotate-180 text-accent"
+                        : ""
+                    }`}
+                  />
+                </button>
+
+                {openScheduleSection === "reminders" && (
+                  <div className="space-y-4 border-t border-border/70 px-5 py-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-muted-fg">
+                        Envía un recordatorio automático antes de cada cita
+                        programada.
+                      </p>
+                      <label className="inline-flex shrink-0 items-center gap-2 text-xs font-medium text-fg cursor-pointer">
                         <input
                           type="checkbox"
                           checked={reminderEnabled}
@@ -2073,54 +2267,85 @@ export function AdminDashboard({
                         />
                       </div>
                     </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <button
+                        type="button"
+                        disabled={runningReminders}
+                        onClick={handleRunRemindersNow}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-accent/40 bg-accent/10 px-4 py-2.5 text-xs font-semibold text-accent hover:bg-accent hover:text-accent-fg transition disabled:opacity-50 cursor-pointer"
+                      >
+                        {runningReminders ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Send className="h-3.5 w-3.5" />
+                        )}
+                        Probar recordatorios ahora
+                      </button>
+
+                      <button
+                        type="submit"
+                        disabled={isPending}
+                        className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isPending ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        )}
+                        Guardar recordatorios
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-4">
-                <button
-                  type="button"
-                  disabled={runningReminders}
-                  onClick={handleRunRemindersNow}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-accent/40 bg-accent/10 px-4 py-2.5 text-xs font-semibold text-accent hover:bg-accent hover:text-accent-fg transition disabled:opacity-50 cursor-pointer"
-                >
-                  {runningReminders ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Send className="h-3.5 w-3.5" />
-                  )}
-                  Probar recordatorios ahora
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                >
-                  {isPending ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                  )}
-                  Guardar configuración
-                </button>
+                )}
               </div>
             </form>
 
-            {/* Block Full Days OR Hour Ranges */}
-            <div className="grid gap-6 lg:grid-cols-12">
-              <form
-                onSubmit={handleAddBlock}
-                className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-4 lg:col-span-5 self-start"
+            {/* Accordion 4: Bloqueos de Fechas y Horarios */}
+            <div className="overflow-hidden rounded-3xl border border-border bg-surface shadow-xs">
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenScheduleSection((prev) =>
+                    prev === "blocks" ? null : "blocks"
+                  )
+                }
+                className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition hover:bg-surface-muted/40 cursor-pointer"
               >
-                <div>
-                  <h2 className="font-display text-2xl font-semibold text-fg">
-                    Bloquear días o rangos de horas
-                  </h2>
-                  <p className="mt-1 text-xs text-muted-fg">
-                    Bloquea vacaciones completas o franjas horarias específicas.
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CalendarOff className="h-4 w-4 text-accent shrink-0" />
+                    <h2 className="font-display text-xl sm:text-2xl font-semibold text-fg">
+                      Bloqueos de Fechas y Horarios
+                    </h2>
+                  </div>
+                  <p className="mt-0.5 text-xs text-muted-fg truncate">
+                    {blockedDates.length === 0
+                      ? "Sin bloqueos activos"
+                      : `${blockedDates.length} bloqueo(s) activo(s) · Crear, editar o notificar`}
                   </p>
                 </div>
+                <ChevronDown
+                  className={`h-5 w-5 shrink-0 text-muted-fg transition ${
+                    openScheduleSection === "blocks" ? "rotate-180 text-accent" : ""
+                  }`}
+                />
+              </button>
+
+              {openScheduleSection === "blocks" && (
+                <div className="grid gap-6 border-t border-border/70 p-5 sm:p-6 lg:grid-cols-12">
+                  <form
+                    onSubmit={handleAddBlock}
+                    className="rounded-2xl border border-border bg-bg/35 p-4 sm:p-5 space-y-4 lg:col-span-5 self-start"
+                  >
+                    <div>
+                      <h3 className="font-display text-xl font-semibold text-fg">
+                        Nuevo bloqueo
+                      </h3>
+                      <p className="mt-0.5 text-xs text-muted-fg">
+                        Bloquea vacaciones completas o franjas horarias específicas.
+                      </p>
+                    </div>
 
                 <div className="grid grid-cols-2 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
                   <button
@@ -2543,11 +2768,29 @@ export function AdminDashboard({
                   </div>
                 )}
               </div>
+                </div>
+              )}
             </div>
           </section>
         )}
 
-        {/* ==================== TAB 4: VISIT ANALYTICS ==================== */}
+        {/* ==================== TAB 4: PROMOTIONS, VOUCHERS & ANNOUNCEMENTS ==================== */}
+        {activeTab === "promotions" && (
+          <AdminPromotionsPanel
+            promotions={promotions}
+            announcements={announcements}
+            clientStats={promoClientStats}
+            loading={loadingPromos}
+            settings={settings}
+            onPromotionsChange={setPromotions}
+            onAnnouncementCreated={(item) =>
+              setAnnouncements((prev) => [item, ...prev])
+            }
+            onNotify={notify}
+          />
+        )}
+
+        {/* ==================== TAB 5: VISIT ANALYTICS ==================== */}
         {activeTab === "analytics" && (
           <AdminAnalyticsPanel
             analytics={analytics}

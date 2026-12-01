@@ -5,9 +5,11 @@ import Link from "next/link";
 import {
   AlertCircle,
   Ban,
+  Cake,
   Calendar,
   CheckCircle2,
   Clock,
+  Edit3,
   History,
   Loader2,
   LogOut,
@@ -18,6 +20,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Tag,
   X,
   XCircle,
 } from "lucide-react";
@@ -39,9 +42,12 @@ import {
 import { BrandMark } from "@/components/BrandMark";
 import { StatusBadge } from "@/components/StatusBadge";
 import { AddToCalendarButton } from "@/components/AddToCalendarButton";
+import { BirthdayModal } from "@/components/BirthdayModal";
 import {
   cancelOwnAppointmentAction,
   createAppointmentAction,
+  updateOwnAppointmentAction,
+  validatePromoCodeAction,
 } from "@/app/reservar/actions";
 import type {
   Appointment,
@@ -128,6 +134,27 @@ export function ClientBookingPanel({
   const [selectedStartTime, setSelectedStartTime] = useState<string>("");
   const [notes, setNotes] = useState<string>("");
   const [selectionBanner, setSelectionBanner] = useState<string | null>(null);
+  const [editingAppointment, setEditingAppointment] =
+    useState<Appointment | null>(null);
+
+  // Birthday popup (shows on every session until the client saves their birth_date)
+  const [clientBirthDate, setClientBirthDate] = useState<string | null>(
+    profile.birth_date ?? null
+  );
+  const [birthdayModalOpen, setBirthdayModalOpen] = useState<boolean>(
+    !isAdminUser && !profile.birth_date
+  );
+
+  // Promo / voucher code state
+  const [promoCodeInput, setPromoCodeInput] = useState<string>("");
+  const [appliedPromo, setAppliedPromo] = useState<{
+    code: string;
+    title: string;
+    discountAmount: number;
+    discountLabel: string;
+  } | null>(null);
+  const [promoError, setPromoError] = useState<string | null>(null);
+  const [validatingPromo, setValidatingPromo] = useState<boolean>(false);
 
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -302,12 +329,19 @@ export function ClientBookingPanel({
     );
   }, [allSelectedItems]);
 
-  const totalPrice = useMemo(() => {
+  const subtotalPrice = useMemo(() => {
     return allSelectedItems.reduce(
       (sum, item) => sum + Number(item.service.price) * item.quantity,
       0
     );
   }, [allSelectedItems]);
+
+  const discountAmount = useMemo(() => {
+    if (!appliedPromo) return 0;
+    return Math.min(subtotalPrice, Math.max(0, appliedPromo.discountAmount));
+  }, [appliedPromo, subtotalPrice]);
+
+  const totalPrice = Math.max(0, subtotalPrice - discountAmount);
 
   // Recent unique service selections requested by this client (up to 3)
   const recentSelections = useMemo<RecentSelection[]>(() => {
@@ -411,11 +445,33 @@ export function ClientBookingPanel({
     return list;
   }, [appointments, mainServices, addonServices]);
 
+  const effectiveBusySlots = useMemo(() => {
+    if (
+      !editingAppointment ||
+      editingAppointment.appointment_date !== selectedDate
+    ) {
+      return busySlots;
+    }
+    // Exclude the client's own currently-edited slot so they can keep the same time
+    let skipped = false;
+    return busySlots.filter((slot) => {
+      if (
+        !skipped &&
+        slot.start_time === editingAppointment.start_time &&
+        slot.end_time === editingAppointment.end_time
+      ) {
+        skipped = true;
+        return false;
+      }
+      return true;
+    });
+  }, [busySlots, editingAppointment, selectedDate]);
+
   const availableSlots = useMemo(() => {
     return computeAvailableSlots({
       selectedDate,
       totalDurationMinutes: totalDuration,
-      busySlots,
+      busySlots: effectiveBusySlots,
       blockedTimeSlots: partialBlockedSlots,
       workingDays: settings.working_days,
       workStartTime: settings.work_start_time,
@@ -429,7 +485,7 @@ export function ClientBookingPanel({
   }, [
     selectedDate,
     totalDuration,
-    busySlots,
+    effectiveBusySlots,
     partialBlockedSlots,
     settings.working_days,
     settings.work_start_time,
@@ -491,7 +547,86 @@ export function ClientBookingPanel({
     }, 100);
   }
 
+  async function handleApplyPromoCode(codeOverride?: string) {
+    const raw = (codeOverride ?? promoCodeInput).trim().toUpperCase();
+    if (!raw) {
+      setAppliedPromo(null);
+      setPromoError(null);
+      return;
+    }
+    setValidatingPromo(true);
+    setPromoError(null);
+    const res = await validatePromoCodeAction(raw, subtotalPrice);
+    if (!res.ok) {
+      setAppliedPromo(null);
+      setPromoError(res.error);
+    } else {
+      setPromoCodeInput(res.code);
+      setAppliedPromo({
+        code: res.code,
+        title: res.title,
+        discountAmount: res.discountAmount,
+        discountLabel: res.discountLabel,
+      });
+      setPromoError(null);
+    }
+    setValidatingPromo(false);
+  }
+
+  function handleStartModifyAppointment(appt: Appointment) {
+    const restoredMain: Record<string, number> = {};
+    if (
+      Array.isArray(appt.selected_services) &&
+      appt.selected_services.length > 0
+    ) {
+      for (const item of appt.selected_services) {
+        if (mainServices.some((s) => s.id === item.id)) {
+          restoredMain[item.id] = Math.max(1, item.quantity || 1);
+        }
+      }
+    } else if (
+      appt.main_service_id &&
+      mainServices.some((s) => s.id === appt.main_service_id)
+    ) {
+      restoredMain[appt.main_service_id] = 1;
+    }
+    if (Object.keys(restoredMain).length === 0 && mainServices[0]) {
+      restoredMain[mainServices[0].id] = 1;
+    }
+
+    const restoredAddons: Record<string, number> = {};
+    if (Array.isArray(appt.addons)) {
+      for (const a of appt.addons) {
+        if (addonServices.some((s) => s.id === a.id)) {
+          restoredAddons[a.id] = Math.max(1, a.quantity || 1);
+        }
+      }
+    }
+
+    setEditingAppointment(appt);
+    setMainQuantities(restoredMain);
+    setAddonQuantities(restoredAddons);
+    setNotes(appt.notes ?? "");
+    setSelectedDate(
+      appt.appointment_date >= todayISO ? appt.appointment_date : todayISO
+    );
+    setSelectedStartTime("");
+    setPromoCodeInput(appt.promo_code ?? "");
+    setAppliedPromo(null);
+    setPromoError(null);
+    setSelectionBanner(null);
+    setFeedback(null);
+    setActiveTab("book");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function cancelEditingAppointment() {
+    setEditingAppointment(null);
+    setSelectedStartTime("");
+  }
+
   function handleStartReschedule(appt: Appointment) {
+    setEditingAppointment(null);
     const restoredMain: Record<string, number> = {};
     if (
       Array.isArray(appt.selected_services) &&
@@ -544,6 +679,49 @@ export function ClientBookingPanel({
     setFeedback(null);
 
     startTransition(async () => {
+      if (editingAppointment) {
+        const res = await updateOwnAppointmentAction({
+          appointmentId: editingAppointment.id,
+          mainServices: selectedMainList.map((item) => ({
+            id: item.service.id,
+            quantity: item.quantity,
+          })),
+          addons: selectedAddonsList.map((item) => ({
+            id: item.service.id,
+            quantity: item.quantity,
+          })),
+          appointmentDate: selectedDate,
+          startTime: selectedStartTime,
+          notes,
+          promoCode: appliedPromo?.code ?? promoCodeInput,
+        });
+
+        if (!res.ok) {
+          setFeedback({ type: "error", message: res.error });
+          return;
+        }
+
+        setAppointments((prev) =>
+          prev.map((a) => (a.id === res.appointment.id ? res.appointment : a))
+        );
+        setEditingAppointment(null);
+        setSelectedStartTime("");
+        setAppliedPromo(null);
+        setPromoCodeInput("");
+        setSelectionBanner(null);
+        setFeedback({
+          type: "success",
+          message: `¡Reserva modificada para el ${formatDateSpanish(
+            res.appointment.appointment_date
+          )} a las ${formatTime12h(
+            res.appointment.start_time
+          )}! Fue enviada nuevamente al estudio para su confirmación.`,
+        });
+        setActiveTab("history");
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+
       const result = await createAppointmentAction({
         mainServices: selectedMainList.map((item) => ({
           id: item.service.id,
@@ -556,6 +734,7 @@ export function ClientBookingPanel({
         appointmentDate: selectedDate,
         startTime: selectedStartTime,
         notes,
+        promoCode: appliedPromo?.code ?? undefined,
       });
 
       if (!result.ok) {
@@ -574,6 +753,8 @@ export function ClientBookingPanel({
       setSelectedStartTime("");
       setAddonQuantities({});
       setNotes("");
+      setAppliedPromo(null);
+      setPromoCodeInput("");
       setSelectionBanner(null);
       setFeedback({
         type: "success",
@@ -676,12 +857,62 @@ export function ClientBookingPanel({
             </span>
           </div>
         </div>
+
+        {/* Promo / Voucher Code Input */}
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
+              <Tag className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-fg" />
+              <input
+                type="text"
+                value={promoCodeInput}
+                onChange={(e) => {
+                  setPromoCodeInput(e.target.value.toUpperCase());
+                  if (appliedPromo) setAppliedPromo(null);
+                  if (promoError) setPromoError(null);
+                }}
+                placeholder="Código de bono o descuento"
+                className="w-full rounded-xl border border-border bg-bg/50 py-2 pl-8 pr-2.5 text-xs uppercase tracking-wider text-fg placeholder:normal-case placeholder:tracking-normal focus:border-accent focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={validatingPromo || !promoCodeInput.trim()}
+              onClick={() => handleApplyPromoCode()}
+              className="shrink-0 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2 text-xs font-semibold text-accent hover:bg-accent hover:text-accent-fg transition disabled:opacity-45 cursor-pointer"
+            >
+              {validatingPromo ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                "Aplicar"
+              )}
+            </button>
+          </div>
+          {promoError && (
+            <p className="text-[11px] text-rose-700">{promoError}</p>
+          )}
+          {appliedPromo && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-900">
+              <span className="truncate font-medium">
+                ✓ {appliedPromo.code} ({appliedPromo.discountLabel})
+              </span>
+              <span className="shrink-0 font-bold">
+                -
+                {formatCurrency(
+                  discountAmount,
+                  settings.currency_code,
+                  settings.currency_locale
+                )}
+              </span>
+            </div>
+          )}
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen flex flex-col pb-24 lg:pb-0">
+    <div className="min-h-screen flex flex-col overflow-x-hidden pb-24 lg:pb-0">
       <div className="h-1.5 w-full bg-gradient-to-r from-primary via-accent to-accent/70" />
       {/* Minimalist Responsive Header */}
       <header className="sticky top-0 z-30 border-b border-accent/20 bg-bg/92 backdrop-blur-md">
@@ -690,6 +921,16 @@ export function ClientBookingPanel({
 
           {/* Desktop Controls */}
           <div className="hidden sm:flex items-center gap-3">
+            {!clientBirthDate && !isAdminUser && (
+              <button
+                type="button"
+                onClick={() => setBirthdayModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent hover:text-accent-fg transition cursor-pointer"
+              >
+                <Cake className="h-3.5 w-3.5" />
+                Mi cumpleaños
+              </button>
+            )}
             {isAdminUser && (
               <Link
                 href="/admin"
@@ -742,6 +983,19 @@ export function ClientBookingPanel({
                     {profile.email}
                   </p>
                 </div>
+                {!clientBirthDate && !isAdminUser && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setBirthdayModalOpen(true);
+                    }}
+                    className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-accent hover:bg-accent/10 cursor-pointer"
+                  >
+                    <Cake className="h-3.5 w-3.5" />
+                    Agregar mi cumpleaños
+                  </button>
+                )}
                 {isAdminUser && (
                   <Link
                     href="/admin"
@@ -806,6 +1060,37 @@ export function ClientBookingPanel({
             </button>
           </div>
         </div>
+
+        {/* Editing Existing Reservation Warning Banner */}
+        {editingAppointment && activeTab === "book" && (
+          <div className="mt-4 flex flex-col gap-2 rounded-2xl border border-amber-400 bg-amber-50 px-4 py-3 text-xs text-amber-950 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2">
+              <Edit3 className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <div className="space-y-0.5">
+                <p className="font-semibold">
+                  Modificando tu cita del{" "}
+                  <span className="capitalize">
+                    {formatDateSpanish(editingAppointment.appointment_date)}
+                  </span>{" "}
+                  ({formatTime12h(editingAppointment.start_time)})
+                </p>
+                <p className="opacity-90">
+                  Aplican las mismas reglas de antelación. Al guardar los
+                  cambios, tu reserva volverá a estado{" "}
+                  <strong>Pendiente por confirmar</strong> y se enviará
+                  nuevamente al estudio para confirmación.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={cancelEditingAppointment}
+              className="self-start sm:self-center shrink-0 rounded-full border border-amber-400 bg-white px-3 py-1.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-100 cursor-pointer"
+            >
+              Cancelar modificación
+            </button>
+          </div>
+        )}
 
         {/* Context Banner (Repeat Selection / Reschedule) */}
         {selectionBanner && activeTab === "book" && (
@@ -955,15 +1240,15 @@ export function ClientBookingPanel({
                           onClick={() => {
                             if (qty === 0) updateMainQuantity(service.id, 1);
                           }}
-                          className={`group flex flex-col justify-between rounded-2xl border p-3.5 sm:p-4 transition ${
+                          className={`group flex min-w-0 flex-col justify-between rounded-2xl border p-3.5 sm:p-4 transition ${
                             isSelected
                               ? "border-accent bg-accent/10 ring-2 ring-accent/25 shadow-xs"
                               : "border-border bg-bg/30 hover:border-accent/60 hover:bg-surface-muted/40 cursor-pointer"
                           }`}
                         >
-                          <div>
+                          <div className="min-w-0">
                             <div className="flex items-start justify-between gap-2">
-                              <p className="font-semibold text-sm text-fg">
+                              <p className="min-w-0 break-words font-semibold text-sm text-fg">
                                 {service.name}
                               </p>
                               <span className="shrink-0 rounded-full bg-accent/12 px-2.5 py-0.5 text-[11px] font-semibold text-accent border border-accent/25">
@@ -971,7 +1256,7 @@ export function ClientBookingPanel({
                               </span>
                             </div>
                             {service.description && (
-                              <p className="mt-1 hidden sm:block text-xs text-muted-fg line-clamp-2">
+                              <p className="mt-1 hidden sm:block break-words text-xs text-muted-fg line-clamp-2">
                                 {service.description}
                               </p>
                             )}
@@ -1359,12 +1644,14 @@ export function ClientBookingPanel({
                   {isPending ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      Reservando...
+                      {editingAppointment ? "Guardando cambios..." : "Reservando..."}
                     </>
                   ) : (
                     <>
                       <CheckCircle2 className="h-4 w-4" />
-                      Reservar este horario
+                      {editingAppointment
+                        ? "Guardar y reenviar a confirmación"
+                        : "Reservar este horario"}
                     </>
                   )}
                 </button>
@@ -1517,19 +1804,29 @@ export function ClientBookingPanel({
                           )}
 
                           {canCancel && (
-                            <button
-                              type="button"
-                              disabled={cancellingId === appt.id}
-                              onClick={() => handleCancelOwn(appt.id)}
-                              className="inline-flex items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-[11px] font-medium text-rose-800 hover:bg-rose-100 transition disabled:opacity-50 cursor-pointer"
-                            >
-                              {cancellingId === appt.id ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              ) : (
-                                <XCircle className="h-3.5 w-3.5" />
-                              )}
-                              Cancelar
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleStartModifyAppointment(appt)}
+                                className="inline-flex items-center gap-1 rounded-xl border border-accent/40 bg-accent/10 px-3 py-1.5 text-[11px] font-semibold text-accent hover:bg-accent hover:text-accent-fg transition cursor-pointer"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                                Modificar
+                              </button>
+                              <button
+                                type="button"
+                                disabled={cancellingId === appt.id}
+                                onClick={() => handleCancelOwn(appt.id)}
+                                className="inline-flex items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-[11px] font-medium text-rose-800 hover:bg-rose-100 transition disabled:opacity-50 cursor-pointer"
+                              >
+                                {cancellingId === appt.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <XCircle className="h-3.5 w-3.5" />
+                                )}
+                                Cancelar
+                              </button>
+                            </>
                           )}
                         </div>
                       </div>
@@ -1587,11 +1884,29 @@ export function ClientBookingPanel({
               ) : (
                 <CheckCircle2 className="h-3.5 w-3.5" />
               )}
-              {selectedStartTime ? "Confirmar cita" : "Elegir horario"}
+              {selectedStartTime
+                ? editingAppointment
+                  ? "Guardar cambios"
+                  : "Confirmar cita"
+                : "Elegir horario"}
             </button>
           </div>
         </div>
       )}
+
+      {/* Birthday Invitation Popup (shown on each session until birthday is saved) */}
+      <BirthdayModal
+        open={birthdayModalOpen}
+        onClose={() => setBirthdayModalOpen(false)}
+        brandName={settings.brand_name}
+        onSaved={(savedDate, birthdayPromo) => {
+          setClientBirthDate(savedDate);
+          if (birthdayPromo) {
+            setPromoCodeInput(birthdayPromo.code);
+            handleApplyPromoCode(birthdayPromo.code);
+          }
+        }}
+      />
     </div>
   );
 }
