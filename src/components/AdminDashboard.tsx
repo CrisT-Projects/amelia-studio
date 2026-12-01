@@ -22,6 +22,7 @@ import {
   Menu,
   Palette,
   Plus,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Scissors,
@@ -50,6 +51,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { AddToCalendarButton } from "@/components/AddToCalendarButton";
 import { AdminAnalyticsPanel } from "@/components/AdminAnalyticsPanel";
 import { AdminBookingModal } from "@/components/AdminBookingModal";
+import { ShareStudioModal } from "@/components/ShareStudioModal";
 import {
   AdminAgendaCalendar,
   getRangeForCalendar,
@@ -157,9 +159,10 @@ export function AdminDashboard({
   const [loadingAgenda, setLoadingAgenda] = useState<boolean>(false);
   const [updatingApptId, setUpdatingApptId] = useState<string | null>(null);
 
-  // Admin Book / Reschedule Modal state
+  // Admin Book / Reschedule Modal & Share QR Modal state
   const [bookingModalOpen, setBookingModalOpen] = useState<boolean>(false);
   const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null);
+  const [shareModalOpen, setShareModalOpen] = useState<boolean>(false);
 
   // ==================== ANALYTICS STATE ====================
   const [analytics, setAnalytics] = useState<VisitAnalyticsSummary | null>(null);
@@ -174,8 +177,8 @@ export function AdminDashboard({
   const [svcName, setSvcName] = useState("");
   const [svcDescription, setSvcDescription] = useState("");
   const [svcCategory, setSvcCategory] = useState<ServiceCategory>("main");
-  const [svcDuration, setSvcDuration] = useState(60);
-  const [svcPrice, setSvcPrice] = useState(45000);
+  const [svcDuration, setSvcDuration] = useState("60");
+  const [svcPrice, setSvcPrice] = useState("45000");
   const [svcAllowQty, setSvcAllowQty] = useState(false);
   const [svcActive, setSvcActive] = useState(true);
 
@@ -435,8 +438,8 @@ export function AdminDashboard({
     setSvcName("");
     setSvcDescription("");
     setSvcCategory(category);
-    setSvcDuration(category === "main" ? 60 : 15);
-    setSvcPrice(category === "main" ? 45000 : 10000);
+    setSvcDuration(category === "main" ? "60" : "15");
+    setSvcPrice(category === "main" ? "45000" : "10000");
     setSvcAllowQty(category === "addon");
     setSvcActive(true);
   }
@@ -447,8 +450,8 @@ export function AdminDashboard({
     setSvcName(service.name);
     setSvcDescription(service.description);
     setSvcCategory(service.category);
-    setSvcDuration(service.duration_minutes);
-    setSvcPrice(Number(service.price));
+    setSvcDuration(String(service.duration_minutes));
+    setSvcPrice(String(Number(service.price)));
     setSvcAllowQty(service.allow_quantity);
     setSvcActive(service.is_active);
   }
@@ -460,14 +463,36 @@ export function AdminDashboard({
 
   function handleSaveService(e: React.FormEvent, existingService?: Service) {
     e.preventDefault();
+    const parsedDuration = Number(svcDuration);
+    const parsedPrice = Number(svcPrice);
+
+    if (
+      !svcDuration.trim() ||
+      !Number.isFinite(parsedDuration) ||
+      parsedDuration < 5 ||
+      parsedDuration > 480
+    ) {
+      notify("error", "La duración debe estar entre 5 y 480 minutos.");
+      return;
+    }
+
+    if (
+      !svcPrice.trim() ||
+      !Number.isFinite(parsedPrice) ||
+      parsedPrice < 0
+    ) {
+      notify("error", "Ingresa un precio válido (mayor o igual a 0).");
+      return;
+    }
+
     startTransition(async () => {
       const res = await upsertServiceAction({
         id: existingService?.id,
         name: svcName,
         description: svcDescription,
         category: svcCategory,
-        duration_minutes: Number(svcDuration),
-        price: Number(svcPrice),
+        duration_minutes: Math.round(parsedDuration),
+        price: parsedPrice,
         allow_quantity: svcAllowQty,
         is_active: svcActive,
         sort_order: existingService?.sort_order,
@@ -756,13 +781,15 @@ export function AdminDashboard({
               Duración (min)
             </label>
             <input
-              type="number"
-              min={5}
-              max={480}
-              step={5}
+              type="text"
+              inputMode="numeric"
               required
+              placeholder="Ej. 60"
               value={svcDuration}
-              onChange={(e) => setSvcDuration(Number(e.target.value))}
+              onChange={(e) => {
+                const digits = e.target.value.replace(/[^\d]/g, "");
+                setSvcDuration(digits);
+              }}
               className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
             />
           </div>
@@ -772,12 +799,18 @@ export function AdminDashboard({
               Precio ({settings.currency_code})
             </label>
             <input
-              type="number"
-              min={0}
-              step="any"
+              type="text"
+              inputMode="decimal"
               required
+              placeholder="Ej. 50000"
               value={svcPrice}
-              onChange={(e) => setSvcPrice(Number(e.target.value))}
+              onChange={(e) => {
+                const cleaned = e.target.value
+                  .replace(/,/g, ".")
+                  .replace(/[^\d.]/g, "")
+                  .replace(/(\..*)\./g, "$1");
+                setSvcPrice(cleaned);
+              }}
               className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
             />
           </div>
@@ -869,6 +902,15 @@ export function AdminDashboard({
 
           {/* Desktop Account Controls */}
           <div className="hidden sm:flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setShareModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-3.5 py-2 text-xs font-semibold text-accent hover:bg-accent hover:text-accent-fg transition cursor-pointer"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              Compartir / QR
+            </button>
+
             <Link
               href="/reservar"
               className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3.5 py-2 text-xs font-medium text-fg hover:bg-surface-muted transition"
@@ -919,6 +961,17 @@ export function AdminDashboard({
                     {profile.email}
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileAccountOpen(false);
+                    setShareModalOpen(true);
+                  }}
+                  className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-fg hover:bg-accent/10 hover:text-accent cursor-pointer"
+                >
+                  <QrCode className="h-3.5 w-3.5 text-accent" />
+                  Compartir / Código QR
+                </button>
                 <Link
                   href="/reservar"
                   onClick={() => setMobileAccountOpen(false)}
@@ -2296,6 +2349,14 @@ export function AdminDashboard({
         blockedDates={blockedDates}
         settings={settings}
         onSuccess={handleAdminBookingSuccess}
+      />
+
+      {/* Share Link & QR Code Modal */}
+      <ShareStudioModal
+        open={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        brandName={brandName || settings.brand_name}
+        brandTagline={brandTagline || settings.brand_tagline}
       />
     </div>
   );
