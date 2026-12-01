@@ -44,6 +44,7 @@ export interface SiteSettings {
   studio_timezone: string;
   min_booking_notice_hours: number;
   max_booking_advance_days: number;
+  service_sort_mode?: ServiceSortMode;
   updated_at: string;
 }
 
@@ -109,6 +110,7 @@ export interface Appointment {
   main_service_name: string;
   main_service_price: number;
   main_service_duration: number;
+  selected_services?: AppointmentAddon[];
   addons: AppointmentAddon[];
   appointment_date: string; // YYYY-MM-DD
   start_time: string; // HH:MM:SS

@@ -77,6 +77,7 @@ import {
   updateAppointmentStatusAction,
   updateBlockedDateAction,
   updateScheduleSettingsAction,
+  updateServiceSortModeAction,
   updateSiteSettingsAction,
   upsertServiceAction,
 } from "@/app/admin/actions";
@@ -180,7 +181,9 @@ export function AdminDashboard({
 
   // ==================== SERVICES INLINE CRUD STATE ====================
   const [services, setServices] = useState<Service[]>(initialServices);
-  const [serviceSort, setServiceSort] = useState<ServiceSortMode>("relevance");
+  const [serviceSort, setServiceSort] = useState<ServiceSortMode>(
+    initialSettings.service_sort_mode ?? "price_desc"
+  );
   const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
   const [creatingCategory, setCreatingCategory] = useState<ServiceCategory | null>(
     null
@@ -558,6 +561,29 @@ export function AdminDashboard({
       setServices((prev) => prev.filter((s) => s.id !== service.id));
       if (editingServiceId === service.id) setEditingServiceId(null);
       notify("success", `Servicio "${service.name}" eliminado.`);
+    });
+  }
+
+  function handleChangeServiceSort(nextMode: ServiceSortMode) {
+    setServiceSort(nextMode);
+    startTransition(async () => {
+      const res = await updateServiceSortModeAction(nextMode);
+      if (!res.ok) {
+        notify("error", res.error);
+        return;
+      }
+      setSettings(res.settings);
+      const label =
+        nextMode === "price_desc"
+          ? "Mayor a menor precio"
+          : nextMode === "price_asc"
+          ? "Menor a mayor precio"
+          : "Relevancia manual";
+      notify(
+        "success",
+        `Orden público de servicios actualizado a: ${label}.`
+      );
+      router.refresh();
     });
   }
 
@@ -1606,16 +1632,17 @@ export function AdminDashboard({
                   Catálogo de Servicios
                 </h2>
                 <p className="text-xs text-muted-fg">
-                  Toca el lápiz para editar sobre la tarjeta
+                  Define el orden que verán tus clientas (por defecto mayor a
+                  menor)
                   {serviceSort === "relevance"
-                    ? " o usa las flechas para ajustar el orden de relevancia."
-                    : "."}
+                    ? " y usa las flechas ↑ ↓ para ajustar la relevancia."
+                    : " o toca el lápiz para editar sobre la tarjeta."}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <ServiceSortControl
                   value={serviceSort}
-                  onChange={setServiceSort}
+                  onChange={handleChangeServiceSort}
                 />
                 <button
                   type="button"

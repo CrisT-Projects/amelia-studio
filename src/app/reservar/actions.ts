@@ -10,6 +10,7 @@ import {
   minutesToTime,
   timeToMinutes,
 } from "@/lib/availability";
+import { formatMainServicesSummary } from "@/lib/service-sort";
 import {
   sendAdminBookingCancelledEmail,
   sendClientBookingCancelledEmail,
@@ -19,7 +20,8 @@ import {
 import type { Appointment, AppointmentAddon, Service } from "@/lib/types";
 
 export interface CreateAppointmentInput {
-  mainServiceId: string;
+  mainServiceId?: string;
+  mainServices?: { id: string; quantity: number }[];
   addons: { id: string; quantity: number }[];
   appointmentDate: string; // YYYY-MM-DD
   startTime: string; // HH:MM or HH:MM:SS
@@ -39,16 +41,35 @@ export async function createAppointmentAction(
     ]);
 
     if (!user || !profile) {
-      return { ok: false, error: "Tu sesión expiró. Por favor inicia sesión de nuevo." };
+      return {
+        ok: false,
+        error: "Tu sesión expiró. Por favor inicia sesión de nuevo.",
+      };
     }
 
     const supabase = await createClient();
 
+    const requestedMain =
+      Array.isArray(input.mainServices) && input.mainServices.length > 0
+        ? input.mainServices.filter((m) => m.quantity > 0)
+        : input.mainServiceId
+        ? [{ id: input.mainServiceId, quantity: 1 }]
+        : [];
+
+    if (requestedMain.length === 0) {
+      return {
+        ok: false,
+        error: "Selecciona al menos un servicio principal para agendar.",
+      };
+    }
+
     // Verify requested services directly against DB so pricing and duration are authoritative
-    const requestedIds = [
-      input.mainServiceId,
-      ...input.addons.filter((a) => a.quantity > 0).map((a) => a.id),
-    ];
+    const requestedIds = Array.from(
+      new Set([
+        ...requestedMain.map((m) => m.id),
+        ...input.addons.filter((a) => a.quantity > 0).map((a) => a.id),
+      ])
+    );
 
     const { data: servicesData, error: servicesError } = await supabase
       .from("services")
@@ -57,16 +78,40 @@ export async function createAppointmentAction(
       .eq("is_active", true);
 
     if (servicesError || !servicesData) {
-      return { ok: false, error: "No pudimos validar los servicios seleccionados." };
+      return {
+        ok: false,
+        error: "No pudimos validar los servicios seleccionados.",
+      };
     }
 
     const servicesMap = new Map<string, Service>(
       (servicesData as Service[]).map((s) => [s.id, s])
     );
 
-    const mainService = servicesMap.get(input.mainServiceId);
-    if (!mainService || mainService.category !== "main") {
-      return { ok: false, error: "El servicio principal seleccionado ya no está disponible." };
+    const resolvedMainServices: AppointmentAddon[] = [];
+    let mainDuration = 0;
+    let mainPrice = 0;
+
+    for (const reqMain of requestedMain) {
+      const service = servicesMap.get(reqMain.id);
+      if (!service || service.category !== "main") continue;
+      const qty = Math.min(10, Math.max(1, Math.floor(reqMain.quantity)));
+      resolvedMainServices.push({
+        id: service.id,
+        name: service.name,
+        quantity: qty,
+        unit_price: Number(service.price),
+        unit_duration: service.duration_minutes,
+      });
+      mainDuration += service.duration_minutes * qty;
+      mainPrice += Number(service.price) * qty;
+    }
+
+    if (resolvedMainServices.length === 0) {
+      return {
+        ok: false,
+        error: "Los servicios seleccionados ya no están disponibles.",
+      };
     }
 
     const resolvedAddons: AppointmentAddon[] = [];
@@ -78,9 +123,7 @@ export async function createAppointmentAction(
       const service = servicesMap.get(reqAddon.id);
       if (!service || service.category !== "addon") continue;
 
-      const qty = service.allow_quantity
-        ? Math.min(20, Math.max(1, Math.floor(reqAddon.quantity)))
-        : 1;
+      const qty = Math.min(20, Math.max(1, Math.floor(reqAddon.quantity)));
 
       resolvedAddons.push({
         id: service.id,
@@ -94,8 +137,9 @@ export async function createAppointmentAction(
       addonsPrice += Number(service.price) * qty;
     }
 
-    const totalDurationMinutes = mainService.duration_minutes + addonsDuration;
-    const totalPrice = Number(mainService.price) + addonsPrice;
+    const totalDurationMinutes = mainDuration + addonsDuration;
+    const totalPrice = mainPrice + addonsPrice;
+    const summaryMainName = formatMainServicesSummary(resolvedMainServices);
 
     const startMin = timeToMinutes(input.startTime);
     const endMin = startMin + totalDurationMinutes;
@@ -105,7 +149,8 @@ export async function createAppointmentAction(
     if (startMin < workStartMin || endMin > workEndMin) {
       return {
         ok: false,
-        error: "El horario elegido excede el horario laboral del estudio.",
+        error:
+          "El horario elegido no tiene suficiente tiempo continuo dentro del horario laboral del estudio.",
       };
     }
 
@@ -115,8 +160,14 @@ export async function createAppointmentAction(
     // Enforce min/max advance notice window for clients (admins bypass these limits)
     if (profile.role !== "admin") {
       const tz = settings.studio_timezone || "America/Bogota";
-      const minHours = Math.max(0, Number(settings.min_booking_notice_hours ?? 2));
-      const maxDays = Math.max(1, Number(settings.max_booking_advance_days ?? 30));
+      const minHours = Math.max(
+        0,
+        Number(settings.min_booking_notice_hours ?? 2)
+      );
+      const maxDays = Math.max(
+        1,
+        Number(settings.max_booking_advance_days ?? 30)
+      );
 
       const hoursUntil = getHoursUntilSlot(
         input.appointmentDate,
@@ -151,10 +202,11 @@ export async function createAppointmentAction(
         client_id: profile.id,
         client_name: profile.full_name || profile.email,
         client_email: profile.email,
-        main_service_id: mainService.id,
-        main_service_name: mainService.name,
-        main_service_price: Number(mainService.price),
-        main_service_duration: mainService.duration_minutes,
+        main_service_id: resolvedMainServices[0].id,
+        main_service_name: summaryMainName,
+        main_service_price: mainPrice,
+        main_service_duration: mainDuration,
+        selected_services: resolvedMainServices,
         addons: resolvedAddons,
         appointment_date: input.appointmentDate,
         start_time: normalizedStart,
@@ -184,9 +236,9 @@ export async function createAppointmentAction(
       appointmentDate: input.appointmentDate,
       startTime: normalizedStart,
       endTime: normalizedEnd,
-      mainServiceName: mainService.name,
-      mainServicePrice: Number(mainService.price),
-      mainServiceDuration: mainService.duration_minutes,
+      mainServiceName: summaryMainName,
+      mainServicePrice: mainPrice,
+      mainServiceDuration: mainDuration,
       addons: resolvedAddons,
       totalDurationMinutes,
       totalPrice,
@@ -254,7 +306,10 @@ export async function cancelOwnAppointmentAction(
     .single();
 
   if (error || !updated) {
-    return { ok: false, error: error?.message || "No se pudo cancelar la cita." };
+    return {
+      ok: false,
+      error: error?.message || "No se pudo cancelar la cita.",
+    };
   }
 
   if (existing?.status !== "cancelled") {

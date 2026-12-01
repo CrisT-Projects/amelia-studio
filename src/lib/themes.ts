@@ -121,6 +121,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   studio_timezone: "America/Bogota",
   min_booking_notice_hours: 2,
   max_booking_advance_days: 30,
+  service_sort_mode: "price_desc",
   updated_at: new Date().toISOString(),
 };
 

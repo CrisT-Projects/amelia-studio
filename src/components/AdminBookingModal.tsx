@@ -18,6 +18,7 @@ import {
   getLocalTodayISO,
 } from "@/lib/availability";
 import { formatCurrency, formatDuration } from "@/lib/themes";
+import { sortServicesList } from "@/lib/service-sort";
 import { adminBookOrRescheduleAppointmentAction } from "@/app/admin/actions";
 import type {
   Appointment,
@@ -46,18 +47,28 @@ export function AdminBookingModal({
   settings,
   onSuccess,
 }: AdminBookingModalProps) {
+  const sortMode = settings.service_sort_mode ?? "price_desc";
+
   const mainServices = useMemo(
-    () => services.filter((s) => s.category === "main" && s.is_active),
-    [services]
+    () =>
+      sortServicesList(
+        services.filter((s) => s.category === "main" && s.is_active),
+        sortMode
+      ),
+    [services, sortMode]
   );
   const addonServices = useMemo(
-    () => services.filter((s) => s.category === "addon" && s.is_active),
-    [services]
+    () =>
+      sortServicesList(
+        services.filter((s) => s.category === "addon" && s.is_active),
+        sortMode
+      ),
+    [services, sortMode]
   );
 
   const [clientName, setClientName] = useState("");
   const [clientEmail, setClientEmail] = useState("");
-  const [selectedMainId, setSelectedMainId] = useState("");
+  const [mainQty, setMainQty] = useState<Record<string, number>>({});
   const [addonQty, setAddonQty] = useState<Record<string, number>>({});
   const [selectedDate, setSelectedDate] = useState(getLocalTodayISO());
   const [busySlots, setBusySlots] = useState<BusySlot[]>([]);
@@ -79,12 +90,28 @@ export function AdminBookingModal({
     if (rescheduleFrom) {
       setClientName(rescheduleFrom.client_name);
       setClientEmail(rescheduleFrom.client_email);
-      setSelectedMainId(
+
+      const nextMain: Record<string, number> = {};
+      if (
+        Array.isArray(rescheduleFrom.selected_services) &&
+        rescheduleFrom.selected_services.length > 0
+      ) {
+        for (const item of rescheduleFrom.selected_services) {
+          if (mainServices.some((s) => s.id === item.id)) {
+            nextMain[item.id] = Math.max(1, item.quantity || 1);
+          }
+        }
+      } else if (
         rescheduleFrom.main_service_id &&
-          mainServices.some((s) => s.id === rescheduleFrom.main_service_id)
-          ? rescheduleFrom.main_service_id
-          : mainServices[0]?.id ?? ""
-      );
+        mainServices.some((s) => s.id === rescheduleFrom.main_service_id)
+      ) {
+        nextMain[rescheduleFrom.main_service_id] = 1;
+      }
+      if (Object.keys(nextMain).length === 0 && mainServices[0]) {
+        nextMain[mainServices[0].id] = 1;
+      }
+      setMainQty(nextMain);
+
       const nextAddons: Record<string, number> = {};
       if (Array.isArray(rescheduleFrom.addons)) {
         for (const a of rescheduleFrom.addons) {
@@ -104,7 +131,7 @@ export function AdminBookingModal({
     } else {
       setClientName("");
       setClientEmail("");
-      setSelectedMainId(mainServices[0]?.id ?? "");
+      setMainQty(mainServices[0] ? { [mainServices[0].id]: 1 } : {});
       setAddonQty({});
       setSelectedDate(getLocalTodayISO());
       setNotes("");
@@ -133,9 +160,12 @@ export function AdminBookingModal({
     };
   }, [open, selectedDate]);
 
-  const selectedMain = useMemo(
-    () => mainServices.find((s) => s.id === selectedMainId) ?? null,
-    [mainServices, selectedMainId]
+  const selectedMainList = useMemo(
+    () =>
+      mainServices
+        .map((s) => ({ service: s, quantity: mainQty[s.id] ?? 0 }))
+        .filter((i) => i.quantity > 0),
+    [mainServices, mainQty]
   );
 
   const selectedAddonsList = useMemo(
@@ -147,22 +177,28 @@ export function AdminBookingModal({
   );
 
   const totalDuration = useMemo(() => {
-    const base = selectedMain?.duration_minutes ?? 0;
+    const base = selectedMainList.reduce(
+      (sum, item) => sum + item.service.duration_minutes * item.quantity,
+      0
+    );
     const extra = selectedAddonsList.reduce(
       (sum, item) => sum + item.service.duration_minutes * item.quantity,
       0
     );
     return base + extra;
-  }, [selectedMain, selectedAddonsList]);
+  }, [selectedMainList, selectedAddonsList]);
 
   const totalPrice = useMemo(() => {
-    const base = Number(selectedMain?.price ?? 0);
+    const base = selectedMainList.reduce(
+      (sum, item) => sum + Number(item.service.price) * item.quantity,
+      0
+    );
     const extra = selectedAddonsList.reduce(
       (sum, item) => sum + Number(item.service.price) * item.quantity,
       0
     );
     return base + extra;
-  }, [selectedMain, selectedAddonsList]);
+  }, [selectedMainList, selectedAddonsList]);
 
   const blockedForDate = useMemo(
     () => blockedDates.filter((b) => b.blocked_date === selectedDate),
@@ -207,7 +243,7 @@ export function AdminBookingModal({
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedMain || !selectedStartTime) return;
+    if (selectedMainList.length === 0 || !selectedStartTime) return;
     setError(null);
 
     startTransition(async () => {
@@ -215,7 +251,10 @@ export function AdminBookingModal({
         clientId: rescheduleFrom?.client_id ?? null,
         clientName,
         clientEmail,
-        mainServiceId: selectedMain.id,
+        mainServices: selectedMainList.map((item) => ({
+          id: item.service.id,
+          quantity: item.quantity,
+        })),
         addons: selectedAddonsList.map((item) => ({
           id: item.service.id,
           quantity: item.quantity,
@@ -294,45 +333,78 @@ export function AdminBookingModal({
             </div>
           </div>
 
-          {/* Service & Status */}
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-medium text-muted-fg">
-                Servicio principal
-              </label>
-              <select
-                value={selectedMainId}
-                onChange={(e) => setSelectedMainId(e.target.value)}
-                className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
-              >
-                {mainServices.map((svc) => (
-                  <option key={svc.id} value={svc.id}>
-                    {svc.name} ({formatDuration(svc.duration_minutes)} ·{" "}
-                    {formatCurrency(
-                      Number(svc.price),
-                      settings.currency_code,
-                      settings.currency_locale
-                    )}
-                    )
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-fg">
-                Estado inicial
-              </label>
+          {/* Multi-Services with Quantities */}
+          <div className="rounded-2xl border border-border bg-bg/30 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
+                Servicios principales (puedes elegir varios y cantidades)
+              </p>
               <select
                 value={bookingStatus}
                 onChange={(e) =>
                   setBookingStatus(e.target.value as "confirmed" | "pending")
                 }
-                className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                aria-label="Estado inicial"
+                className="rounded-lg border border-border bg-surface px-2 py-1 text-[11px] font-medium text-fg focus:border-accent focus:outline-none"
               >
                 <option value="confirmed">Confirmada</option>
                 <option value="pending">Pendiente</option>
               </select>
+            </div>
+            <div className="space-y-1.5">
+              {mainServices.map((svc) => {
+                const qty = mainQty[svc.id] ?? 0;
+                return (
+                  <div
+                    key={svc.id}
+                    className={`flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-xs ${
+                      qty > 0 ? "bg-accent/10" : ""
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-fg truncate">{svc.name}</p>
+                      <p className="text-[11px] text-muted-fg">
+                        {formatDuration(svc.duration_minutes)} ·{" "}
+                        {formatCurrency(
+                          Number(svc.price),
+                          settings.currency_code,
+                          settings.currency_locale
+                        )}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMainQty((p) => ({
+                            ...p,
+                            [svc.id]: Math.max(0, (p[svc.id] ?? 0) - 1),
+                          }))
+                        }
+                        disabled={qty === 0}
+                        className="flex h-6 w-6 items-center justify-center rounded-full border border-border bg-surface disabled:opacity-40 cursor-pointer"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <span className="w-4 text-center font-semibold">
+                        {qty}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMainQty((p) => ({
+                            ...p,
+                            [svc.id]: Math.min(10, (p[svc.id] ?? 0) + 1),
+                          }))
+                        }
+                        className="flex h-6 w-6 items-center justify-center rounded-full bg-accent text-accent-fg cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -350,7 +422,18 @@ export function AdminBookingModal({
                       key={addon.id}
                       className="flex items-center justify-between gap-2 text-xs"
                     >
-                      <span className="text-fg truncate">{addon.name}</span>
+                      <span className="text-fg truncate">
+                        {addon.name}{" "}
+                        <span className="text-muted-fg">
+                          (+{formatDuration(addon.duration_minutes)} ·{" "}
+                          {formatCurrency(
+                            Number(addon.price),
+                            settings.currency_code,
+                            settings.currency_locale
+                          )}
+                          )
+                        </span>
+                      </span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
@@ -373,10 +456,7 @@ export function AdminBookingModal({
                           onClick={() =>
                             setAddonQty((p) => ({
                               ...p,
-                              [addon.id]: Math.min(
-                                addon.allow_quantity ? 10 : 1,
-                                (p[addon.id] ?? 0) + 1
-                              ),
+                              [addon.id]: Math.min(10, (p[addon.id] ?? 0) + 1),
                             }))
                           }
                           className="flex h-6 w-6 items-center justify-center rounded-full bg-accent text-accent-fg cursor-pointer"
@@ -394,7 +474,8 @@ export function AdminBookingModal({
           {/* Date & Time Slot (NO min/max restriction for admin!) */}
           <div className="space-y-2">
             <label className="block text-xs font-medium text-muted-fg">
-              Fecha (sin restricción de antelación)
+              Fecha (sin restricción de antelación · disponibilidad requerida:{" "}
+              <strong>{formatDuration(totalDuration)}</strong>)
             </label>
             <div className="relative">
               <Calendar className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-fg" />
@@ -407,15 +488,19 @@ export function AdminBookingModal({
               />
             </div>
 
-            {loadingSlots ? (
+            {selectedMainList.length === 0 ? (
+              <p className="rounded-xl border border-border bg-bg/40 p-3 text-xs text-muted-fg">
+                Selecciona al menos un servicio principal para ver horarios.
+              </p>
+            ) : loadingSlots ? (
               <div className="flex items-center gap-2 py-4 text-xs text-muted-fg">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 Cargando bloques disponibles...
               </div>
             ) : availableSlots.length === 0 ? (
               <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
-                No hay bloques disponibles el {formatDateSpanish(selectedDate)}{" "}
-                (día no laborable, bloqueado o agenda llena).
+                No hay bloques continuos de {formatDuration(totalDuration)} el{" "}
+                {formatDateSpanish(selectedDate)}.
               </p>
             ) : (
               <div className="grid grid-cols-3 gap-2 pt-1 sm:grid-cols-4">
@@ -456,7 +541,7 @@ export function AdminBookingModal({
           <div className="flex items-center justify-between rounded-2xl border border-accent/25 bg-accent/10 px-4 py-3 text-xs">
             <span className="inline-flex items-center gap-1.5 font-medium text-fg">
               <Clock className="h-3.5 w-3.5 text-accent" />
-              {formatDuration(totalDuration)}
+              Disponibilidad: {formatDuration(totalDuration)}
             </span>
             <span className="font-display text-xl font-semibold text-accent">
               {formatCurrency(
@@ -477,7 +562,9 @@ export function AdminBookingModal({
             </button>
             <button
               type="submit"
-              disabled={!selectedMain || !selectedStartTime || isPending}
+              disabled={
+                selectedMainList.length === 0 || !selectedStartTime || isPending
+              }
               className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-45 cursor-pointer"
             >
               {isPending ? (

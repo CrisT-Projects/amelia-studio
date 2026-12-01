@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
 import { minutesToTime, timeToMinutes } from "@/lib/availability";
+import { formatMainServicesSummary } from "@/lib/service-sort";
 import {
   sendAdminBookingCancelledEmail,
   sendBlockedScheduleBroadcastEmail,
@@ -23,6 +24,7 @@ import type {
   BlockedDate,
   Service,
   ServiceCategory,
+  ServiceSortMode,
   SiteSettings,
   ThemePresetId,
   VisitAnalyticsSummary,
@@ -205,7 +207,8 @@ export interface AdminBookAppointmentInput {
   clientId?: string | null;
   clientName: string;
   clientEmail: string;
-  mainServiceId: string;
+  mainServiceId?: string;
+  mainServices?: { id: string; quantity: number }[];
   addons: { id: string; quantity: number }[];
   appointmentDate: string; // YYYY-MM-DD
   startTime: string; // HH:MM or HH:MM:SS
@@ -250,10 +253,23 @@ export async function adminBookOrRescheduleAppointmentAction(
       resolvedClientId = adminProfile.id;
     }
 
-    const requestedIds = [
-      input.mainServiceId,
-      ...input.addons.filter((a) => a.quantity > 0).map((a) => a.id),
-    ];
+    const requestedMain =
+      Array.isArray(input.mainServices) && input.mainServices.length > 0
+        ? input.mainServices.filter((m) => m.quantity > 0)
+        : input.mainServiceId
+        ? [{ id: input.mainServiceId, quantity: 1 }]
+        : [];
+
+    if (requestedMain.length === 0) {
+      return { ok: false, error: "Selecciona al menos un servicio principal." };
+    }
+
+    const requestedIds = Array.from(
+      new Set([
+        ...requestedMain.map((m) => m.id),
+        ...input.addons.filter((a) => a.quantity > 0).map((a) => a.id),
+      ])
+    );
 
     const { data: servicesData, error: servicesError } = await supabase
       .from("services")
@@ -268,8 +284,26 @@ export async function adminBookOrRescheduleAppointmentAction(
       (servicesData as Service[]).map((s) => [s.id, s])
     );
 
-    const mainService = servicesMap.get(input.mainServiceId);
-    if (!mainService || mainService.category !== "main") {
+    const resolvedMainServices: AppointmentAddon[] = [];
+    let mainDuration = 0;
+    let mainPrice = 0;
+
+    for (const reqMain of requestedMain) {
+      const svc = servicesMap.get(reqMain.id);
+      if (!svc || svc.category !== "main") continue;
+      const qty = Math.min(10, Math.max(1, Math.floor(reqMain.quantity)));
+      resolvedMainServices.push({
+        id: svc.id,
+        name: svc.name,
+        quantity: qty,
+        unit_price: Number(svc.price),
+        unit_duration: svc.duration_minutes,
+      });
+      mainDuration += svc.duration_minutes * qty;
+      mainPrice += Number(svc.price) * qty;
+    }
+
+    if (resolvedMainServices.length === 0) {
       return { ok: false, error: "Selecciona un servicio principal válido." };
     }
 
@@ -281,9 +315,7 @@ export async function adminBookOrRescheduleAppointmentAction(
       if (reqAddon.quantity <= 0) continue;
       const svc = servicesMap.get(reqAddon.id);
       if (!svc || svc.category !== "addon") continue;
-      const qty = svc.allow_quantity
-        ? Math.min(20, Math.max(1, Math.floor(reqAddon.quantity)))
-        : 1;
+      const qty = Math.min(20, Math.max(1, Math.floor(reqAddon.quantity)));
       resolvedAddons.push({
         id: svc.id,
         name: svc.name,
@@ -295,8 +327,9 @@ export async function adminBookOrRescheduleAppointmentAction(
       addonsPrice += Number(svc.price) * qty;
     }
 
-    const totalDurationMinutes = mainService.duration_minutes + addonsDuration;
-    const totalPrice = Number(mainService.price) + addonsPrice;
+    const totalDurationMinutes = mainDuration + addonsDuration;
+    const totalPrice = mainPrice + addonsPrice;
+    const summaryMainName = formatMainServicesSummary(resolvedMainServices);
     const startMin = timeToMinutes(input.startTime);
     const endMin = startMin + totalDurationMinutes;
 
@@ -310,10 +343,11 @@ export async function adminBookOrRescheduleAppointmentAction(
         client_id: resolvedClientId,
         client_name: cleanName,
         client_email: cleanEmail || adminProfile.email,
-        main_service_id: mainService.id,
-        main_service_name: mainService.name,
-        main_service_price: Number(mainService.price),
-        main_service_duration: mainService.duration_minutes,
+        main_service_id: resolvedMainServices[0].id,
+        main_service_name: summaryMainName,
+        main_service_price: mainPrice,
+        main_service_duration: mainDuration,
+        selected_services: resolvedMainServices,
         addons: resolvedAddons,
         appointment_date: input.appointmentDate,
         start_time: normalizedStart,
@@ -466,6 +500,48 @@ export async function deleteServiceAction(
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Error eliminando servicio.",
+    };
+  }
+}
+
+export async function updateServiceSortModeAction(
+  mode: ServiceSortMode
+): Promise<{ ok: true; settings: SiteSettings } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+    const safeMode: ServiceSortMode =
+      mode === "price_asc" || mode === "relevance" ? mode : "price_desc";
+
+    const { data, error } = await supabase
+      .from("site_settings")
+      .update({
+        service_sort_mode: safeMode,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", 1)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        ok: false,
+        error: error?.message || "No se pudo guardar el orden de servicios.",
+      };
+    }
+
+    revalidatePath("/", "layout");
+    revalidatePath("/");
+    revalidatePath("/reservar");
+    revalidatePath("/admin");
+    return { ok: true, settings: data as SiteSettings };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error actualizando el orden de servicios.",
     };
   }
 }

@@ -15,6 +15,7 @@ import {
   Minus,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   X,
@@ -31,22 +32,24 @@ import {
   isWorkingDay,
 } from "@/lib/availability";
 import { formatCurrency, formatDuration } from "@/lib/themes";
-import { sortServicesList } from "@/lib/service-sort";
+import {
+  formatMainServicesSummary,
+  sortServicesList,
+} from "@/lib/service-sort";
 import { BrandMark } from "@/components/BrandMark";
 import { StatusBadge } from "@/components/StatusBadge";
 import { AddToCalendarButton } from "@/components/AddToCalendarButton";
-import { ServiceSortControl } from "@/components/ServiceSortControl";
 import {
   cancelOwnAppointmentAction,
   createAppointmentAction,
 } from "@/app/reservar/actions";
 import type {
   Appointment,
+  AppointmentAddon,
   BlockedDate,
   BusySlot,
   Profile,
   Service,
-  ServiceSortMode,
   SiteSettings,
 } from "@/lib/types";
 
@@ -59,6 +62,19 @@ interface ClientBookingPanelProps {
   initialAppointments: Appointment[];
 }
 
+interface RecentSelection {
+  key: string;
+  lastDate: string;
+  mainMap: Record<string, number>;
+  addonMap: Record<string, number>;
+  mainItems: { service: Service; quantity: number }[];
+  addonItems: { service: Service; quantity: number }[];
+  totalDuration: number;
+  totalPrice: number;
+  notes: string;
+  title: string;
+}
+
 export function ClientBookingPanel({
   profile,
   settings,
@@ -68,43 +84,50 @@ export function ClientBookingPanel({
   initialAppointments,
 }: ClientBookingPanelProps) {
   const isAdminUser = profile.role?.trim().toLowerCase() === "admin";
+  const sortMode = settings.service_sort_mode ?? "price_desc";
+
   const [activeTab, setActiveTab] = useState<"book" | "history">(initialTab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const slotsSectionRef = useRef<HTMLElement>(null);
 
   const [services, setServices] = useState<Service[]>(initialServices);
-  const [serviceSort, setServiceSort] = useState<ServiceSortMode>("relevance");
-  const [blockedDates, setBlockedDates] = useState<BlockedDate[]>(initialBlockedDates);
-  const [appointments, setAppointments] = useState<Appointment[]>(initialAppointments);
+  const [blockedDates, setBlockedDates] = useState<BlockedDate[]>(
+    initialBlockedDates
+  );
+  const [appointments, setAppointments] = useState<Appointment[]>(
+    initialAppointments
+  );
 
   const mainServices = useMemo(
     () =>
       sortServicesList(
         services.filter((s) => s.category === "main" && s.is_active),
-        serviceSort
+        sortMode
       ),
-    [services, serviceSort]
+    [services, sortMode]
   );
   const addonServices = useMemo(
     () =>
       sortServicesList(
         services.filter((s) => s.category === "addon" && s.is_active),
-        serviceSort
+        sortMode
       ),
-    [services, serviceSort]
+    [services, sortMode]
   );
 
-  const [selectedMainId, setSelectedMainId] = useState<string>(
-    mainServices[0]?.id ?? ""
+  const [mainQuantities, setMainQuantities] = useState<Record<string, number>>(
+    () => (mainServices[0] ? { [mainServices[0].id]: 1 } : {})
   );
-  const [addonQuantities, setAddonQuantities] = useState<Record<string, number>>({});
+  const [addonQuantities, setAddonQuantities] = useState<
+    Record<string, number>
+  >({});
   const [selectedDate, setSelectedDate] = useState<string>(getLocalTodayISO());
   const [busySlots, setBusySlots] = useState<BusySlot[]>([]);
   const [loadingSlots, setLoadingSlots] = useState<boolean>(false);
   const [selectedStartTime, setSelectedStartTime] = useState<string>("");
   const [notes, setNotes] = useState<string>("");
-  const [reschedulingLabel, setReschedulingLabel] = useState<string | null>(null);
+  const [selectionBanner, setSelectionBanner] = useState<string | null>(null);
 
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -114,8 +137,14 @@ export function ClientBookingPanel({
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   const todayISO = getLocalTodayISO();
-  const minNoticeHours = Math.max(0, Number(settings.min_booking_notice_hours ?? 2));
-  const maxAdvanceDays = Math.max(1, Number(settings.max_booking_advance_days ?? 30));
+  const minNoticeHours = Math.max(
+    0,
+    Number(settings.min_booking_notice_hours ?? 2)
+  );
+  const maxAdvanceDays = Math.max(
+    1,
+    Number(settings.max_booking_advance_days ?? 30)
+  );
   const maxDateISO = isAdminUser
     ? undefined
     : addDaysToISO(todayISO, maxAdvanceDays);
@@ -134,11 +163,6 @@ export function ClientBookingPanel({
     document.addEventListener("mousedown", handleClick);
     return () => document.removeEventListener("mousedown", handleClick);
   }, [mobileMenuOpen]);
-
-  const selectedMain = useMemo(
-    () => mainServices.find((s) => s.id === selectedMainId) ?? null,
-    [mainServices, selectedMainId]
-  );
 
   // Real-time subscription for dynamic catalog & blocked dates
   useEffect(() => {
@@ -246,6 +270,15 @@ export function ClientBookingPanel({
     return selectedDate > maxDateISO;
   }, [isAdminUser, maxDateISO, selectedDate]);
 
+  const selectedMainList = useMemo(() => {
+    return mainServices
+      .map((service) => ({
+        service,
+        quantity: mainQuantities[service.id] ?? 0,
+      }))
+      .filter((item) => item.quantity > 0);
+  }, [mainServices, mainQuantities]);
+
   const selectedAddonsList = useMemo(() => {
     return addonServices
       .map((addon) => ({
@@ -255,23 +288,128 @@ export function ClientBookingPanel({
       .filter((item) => item.quantity > 0);
   }, [addonServices, addonQuantities]);
 
+  const allSelectedItems = useMemo(() => {
+    return [
+      ...selectedMainList.map((i) => ({ ...i, isAddon: false })),
+      ...selectedAddonsList.map((i) => ({ ...i, isAddon: true })),
+    ];
+  }, [selectedMainList, selectedAddonsList]);
+
   const totalDuration = useMemo(() => {
-    const mainDur = selectedMain?.duration_minutes ?? 0;
-    const addonsDur = selectedAddonsList.reduce(
+    return allSelectedItems.reduce(
       (sum, item) => sum + item.service.duration_minutes * item.quantity,
       0
     );
-    return mainDur + addonsDur;
-  }, [selectedMain, selectedAddonsList]);
+  }, [allSelectedItems]);
 
   const totalPrice = useMemo(() => {
-    const mainPrice = Number(selectedMain?.price ?? 0);
-    const addonsPrice = selectedAddonsList.reduce(
+    return allSelectedItems.reduce(
       (sum, item) => sum + Number(item.service.price) * item.quantity,
       0
     );
-    return mainPrice + addonsPrice;
-  }, [selectedMain, selectedAddonsList]);
+  }, [allSelectedItems]);
+
+  // Recent unique service selections requested by this client (up to 3)
+  const recentSelections = useMemo<RecentSelection[]>(() => {
+    const mainById = new Map(mainServices.map((s) => [s.id, s]));
+    const addonById = new Map(addonServices.map((s) => [s.id, s]));
+    const seen = new Set<string>();
+    const list: RecentSelection[] = [];
+
+    for (const appt of appointments) {
+      if (list.length >= 3) break;
+
+      const mainMap: Record<string, number> = {};
+      if (
+        Array.isArray(appt.selected_services) &&
+        appt.selected_services.length > 0
+      ) {
+        for (const item of appt.selected_services) {
+          if (mainById.has(item.id)) {
+            mainMap[item.id] =
+              (mainMap[item.id] ?? 0) + Math.max(1, item.quantity || 1);
+          }
+        }
+      } else if (appt.main_service_id && mainById.has(appt.main_service_id)) {
+        mainMap[appt.main_service_id] = 1;
+      }
+
+      const mainItems = Object.entries(mainMap)
+        .map(([id, quantity]) => ({ service: mainById.get(id)!, quantity }))
+        .filter((i) => Boolean(i.service));
+
+      if (mainItems.length === 0) continue;
+
+      const addonMap: Record<string, number> = {};
+      if (Array.isArray(appt.addons)) {
+        for (const a of appt.addons) {
+          if (addonById.has(a.id)) {
+            addonMap[a.id] = (addonMap[a.id] ?? 0) + Math.max(1, a.quantity || 1);
+          }
+        }
+      }
+
+      const addonItems = Object.entries(addonMap)
+        .map(([id, quantity]) => ({ service: addonById.get(id)!, quantity }))
+        .filter((i) => Boolean(i.service));
+
+      const signature = [
+        ...mainItems
+          .map((i) => `m:${i.service.id}:${i.quantity}`)
+          .sort(),
+        ...addonItems
+          .map((i) => `a:${i.service.id}:${i.quantity}`)
+          .sort(),
+      ].join("|");
+
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+
+      const dur =
+        mainItems.reduce(
+          (sum, i) => sum + i.service.duration_minutes * i.quantity,
+          0
+        ) +
+        addonItems.reduce(
+          (sum, i) => sum + i.service.duration_minutes * i.quantity,
+          0
+        );
+      const prc =
+        mainItems.reduce(
+          (sum, i) => sum + Number(i.service.price) * i.quantity,
+          0
+        ) +
+        addonItems.reduce(
+          (sum, i) => sum + Number(i.service.price) * i.quantity,
+          0
+        );
+
+      const title = formatMainServicesSummary(
+        mainItems.map((i) => ({
+          id: i.service.id,
+          name: i.service.name,
+          quantity: i.quantity,
+          unit_price: Number(i.service.price),
+          unit_duration: i.service.duration_minutes,
+        }))
+      );
+
+      list.push({
+        key: `${appt.id}:${signature}`,
+        lastDate: appt.appointment_date,
+        mainMap,
+        addonMap,
+        mainItems,
+        addonItems,
+        totalDuration: dur,
+        totalPrice: prc,
+        notes: appt.notes ?? "",
+        title,
+      });
+    }
+
+    return list;
+  }, [appointments, mainServices, addonServices]);
 
   const availableSlots = useMemo(() => {
     return computeAvailableSlots({
@@ -319,49 +457,98 @@ export function ClientBookingPanel({
     }
   }, [availableSlots, selectedStartTime]);
 
+  function updateMainQuantity(serviceId: string, delta: number) {
+    setMainQuantities((prev) => {
+      const current = prev[serviceId] ?? 0;
+      const next = Math.max(0, Math.min(10, current + delta));
+      return { ...prev, [serviceId]: next };
+    });
+  }
+
   function updateAddonQuantity(service: Service, delta: number) {
     setAddonQuantities((prev) => {
       const current = prev[service.id] ?? 0;
-      const max = service.allow_quantity ? 10 : 1;
-      const next = Math.max(0, Math.min(max, current + delta));
+      const next = Math.max(0, Math.min(10, current + delta));
       return { ...prev, [service.id]: next };
     });
   }
 
+  function applyRecentSelection(sel: RecentSelection) {
+    setMainQuantities(sel.mainMap);
+    setAddonQuantities(sel.addonMap);
+    setNotes(sel.notes);
+    setSelectedDate(todayISO);
+    setSelectedStartTime("");
+    setSelectionBanner(
+      `Selección cargada (${sel.title}) · Elige tu fecha y horario disponible.`
+    );
+    setFeedback(null);
+    setTimeout(() => {
+      slotsSectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }, 100);
+  }
+
   function handleStartReschedule(appt: Appointment) {
+    const restoredMain: Record<string, number> = {};
     if (
+      Array.isArray(appt.selected_services) &&
+      appt.selected_services.length > 0
+    ) {
+      for (const item of appt.selected_services) {
+        if (mainServices.some((s) => s.id === item.id)) {
+          restoredMain[item.id] = Math.max(1, item.quantity || 1);
+        }
+      }
+    } else if (
       appt.main_service_id &&
       mainServices.some((s) => s.id === appt.main_service_id)
     ) {
-      setSelectedMainId(appt.main_service_id);
+      restoredMain[appt.main_service_id] = 1;
     }
+    if (Object.keys(restoredMain).length === 0 && mainServices[0]) {
+      restoredMain[mainServices[0].id] = 1;
+    }
+
     const restoredAddons: Record<string, number> = {};
     if (Array.isArray(appt.addons)) {
       for (const a of appt.addons) {
         if (addonServices.some((s) => s.id === a.id)) {
-          restoredAddons[a.id] = a.quantity;
+          restoredAddons[a.id] = Math.max(1, a.quantity || 1);
         }
       }
     }
+
+    setMainQuantities(restoredMain);
     setAddonQuantities(restoredAddons);
     setNotes(appt.notes ?? "");
     setSelectedDate(todayISO);
     setSelectedStartTime("");
-    setReschedulingLabel(appt.main_service_name);
+    setSelectionBanner(
+      `Reagendando ${appt.main_service_name} · Elige tu nueva fecha y horario disponible.`
+    );
     setFeedback(null);
     setActiveTab("book");
     setTimeout(() => {
-      slotsSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      slotsSectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
     }, 100);
   }
 
   function handleBookAppointment() {
-    if (!selectedMain || !selectedStartTime) return;
+    if (selectedMainList.length === 0 || !selectedStartTime) return;
     setFeedback(null);
 
     startTransition(async () => {
       const result = await createAppointmentAction({
-        mainServiceId: selectedMain.id,
+        mainServices: selectedMainList.map((item) => ({
+          id: item.service.id,
+          quantity: item.quantity,
+        })),
         addons: selectedAddonsList.map((item) => ({
           id: item.service.id,
           quantity: item.quantity,
@@ -387,7 +574,7 @@ export function ClientBookingPanel({
       setSelectedStartTime("");
       setAddonQuantities({});
       setNotes("");
-      setReschedulingLabel(null);
+      setSelectionBanner(null);
       setFeedback({
         type: "success",
         message: `¡Tu cita quedó agendada para el ${formatDateSpanish(
@@ -420,6 +607,78 @@ export function ClientBookingPanel({
   const upcomingBlockedDates = useMemo(() => {
     return blockedDates.filter((b) => b.blocked_date >= todayISO).slice(0, 4);
   }, [blockedDates, todayISO]);
+
+  function renderItemizedBreakdown() {
+    if (allSelectedItems.length === 0) {
+      return (
+        <p className="rounded-xl border border-dashed border-border py-4 text-center text-xs text-muted-fg">
+          Selecciona al menos un servicio para ver el desglose total.
+        </p>
+      );
+    }
+
+    return (
+      <div className="space-y-3">
+        <div className="divide-y divide-border/60 rounded-2xl border border-border/80 bg-bg/35 px-3">
+          {allSelectedItems.map(({ service, quantity, isAddon }) => {
+            const lineDuration = service.duration_minutes * quantity;
+            const linePrice = Number(service.price) * quantity;
+            return (
+              <div
+                key={`${isAddon ? "a" : "m"}-${service.id}`}
+                className="flex items-start justify-between gap-2 py-2.5 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold text-fg leading-snug">
+                    {service.name}
+                    {quantity > 1 && (
+                      <span className="ml-1.5 rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-bold text-accent">
+                        × {quantity}
+                      </span>
+                    )}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-muted-fg">
+                    {isAddon ? "Adicional · " : "Servicio · "}
+                    {formatDuration(lineDuration)}
+                    {quantity > 1 &&
+                      ` (${formatDuration(service.duration_minutes)} c/u)`}
+                  </p>
+                </div>
+                <span className="shrink-0 font-semibold text-fg">
+                  {formatCurrency(
+                    linePrice,
+                    settings.currency_code,
+                    settings.currency_locale
+                  )}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Required Availability Box */}
+        <div className="rounded-2xl border border-accent/30 bg-accent/8 px-3.5 py-2.5 space-y-1 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-fg font-medium">
+              Disponibilidad requerida
+            </span>
+            <span className="inline-flex items-center gap-1 font-semibold text-accent">
+              <Clock className="h-3.5 w-3.5" />
+              {formatDuration(totalDuration)} continuos
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-fg">Fecha y horario</span>
+            <span className="font-medium text-right text-fg">
+              {selectedSlotObj
+                ? `${selectedDate} · ${selectedSlotObj.startLabel} – ${selectedSlotObj.endLabel}`
+                : `${selectedDate} · Elige bloque`}
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col pb-24 lg:pb-0">
@@ -548,19 +807,16 @@ export function ClientBookingPanel({
           </div>
         </div>
 
-        {/* Rescheduling Context Banner */}
-        {reschedulingLabel && activeTab === "book" && (
+        {/* Context Banner (Repeat Selection / Reschedule) */}
+        {selectionBanner && activeTab === "book" && (
           <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl border border-accent/40 bg-accent/10 px-4 py-3 text-xs text-fg">
             <div className="flex items-center gap-2">
               <RefreshCw className="h-4 w-4 text-accent shrink-0" />
-              <span>
-                Reagendando <strong>{reschedulingLabel}</strong> · Elige tu nueva
-                fecha y horario disponible.
-              </span>
+              <span>{selectionBanner}</span>
             </div>
             <button
               type="button"
-              onClick={() => setReschedulingLabel(null)}
+              onClick={() => setSelectionBanner(null)}
               className="text-muted-fg hover:text-fg cursor-pointer"
             >
               <X className="h-4 w-4" />
@@ -595,23 +851,93 @@ export function ClientBookingPanel({
 
         {activeTab === "book" ? (
           <div className="mt-6 grid gap-6 lg:mt-8 lg:grid-cols-12 lg:gap-8">
-            {/* Left column: Services, Addons, Date & Slots */}
+            {/* Left column: Recent Selections, Multi-Services, Addons, Date & Slots */}
             <div className="space-y-5 sm:space-y-7 lg:col-span-8">
-              {/* Step 1: Main Service */}
+              {/* Recent Requested Services Quick-Repeat Section */}
+              {recentSelections.length > 0 && (
+                <section className="rounded-3xl border border-accent/30 bg-surface p-4 sm:p-5 shadow-xs space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Tus últimos servicios solicitados
+                      </span>
+                      <p className="text-xs text-muted-fg mt-0.5">
+                        Vuelve a reservar tu misma selección en un toque.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {recentSelections.map((sel) => (
+                      <div
+                        key={sel.key}
+                        className="flex flex-col justify-between gap-3 rounded-2xl border border-border bg-bg/40 p-3.5 transition hover:border-accent/60"
+                      >
+                        <div className="space-y-1">
+                          <p className="text-[10px] font-medium uppercase tracking-wider text-muted-fg">
+                            Última vez · {sel.lastDate}
+                          </p>
+                          <p className="text-xs font-semibold text-fg leading-snug">
+                            {sel.title}
+                          </p>
+                          {sel.addonItems.length > 0 && (
+                            <p className="text-[11px] text-muted-fg leading-snug">
+                              +{" "}
+                              {sel.addonItems
+                                .map((a) =>
+                                  a.quantity > 1
+                                    ? `${a.service.name} × ${a.quantity}`
+                                    : a.service.name
+                                )
+                                .join(", ")}
+                            </p>
+                          )}
+                          <p className="pt-1 text-[11px] font-medium text-accent">
+                            {formatDuration(sel.totalDuration)} ·{" "}
+                            {formatCurrency(
+                              sel.totalPrice,
+                              settings.currency_code,
+                              settings.currency_locale
+                            )}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => applyRecentSelection(sel)}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-accent/12 px-3 py-2 text-[11px] font-semibold text-accent transition hover:bg-accent hover:text-accent-fg cursor-pointer"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Reservar esta selección
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Step 1: Multiple Main Services + Quantities */}
               <section className="rounded-3xl border border-border bg-surface p-4 sm:p-6 shadow-xs">
-                <div className="flex flex-wrap items-end justify-between gap-3">
+                <div className="flex flex-wrap items-end justify-between gap-2">
                   <div>
                     <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
                       Paso 1
                     </span>
                     <h2 className="font-display text-xl font-semibold text-fg sm:text-2xl">
-                      Elige tu servicio principal
+                      Elige tus servicios
                     </h2>
+                    <p className="mt-0.5 text-xs text-muted-fg">
+                      Puedes combinar varios servicios y cantidades en una misma
+                      reserva.
+                    </p>
                   </div>
-                  <ServiceSortControl
-                    value={serviceSort}
-                    onChange={setServiceSort}
-                  />
+                  {selectedMainList.length > 0 && (
+                    <span className="rounded-full bg-accent/12 px-3 py-1 text-xs font-semibold text-accent">
+                      {selectedMainList.reduce((s, i) => s + i.quantity, 0)}{" "}
+                      seleccionado(s)
+                    </span>
+                  )}
                 </div>
 
                 {mainServices.length === 0 ? (
@@ -621,46 +947,96 @@ export function ClientBookingPanel({
                 ) : (
                   <div className="mt-4 grid gap-2.5 sm:gap-3 sm:grid-cols-2">
                     {mainServices.map((service) => {
-                      const isSelected = service.id === selectedMainId;
+                      const qty = mainQuantities[service.id] ?? 0;
+                      const isSelected = qty > 0;
                       return (
-                        <button
+                        <div
                           key={service.id}
-                          type="button"
-                          onClick={() => setSelectedMainId(service.id)}
-                          className={`group text-left rounded-2xl border p-3.5 sm:p-4 transition cursor-pointer ${
+                          onClick={() => {
+                            if (qty === 0) updateMainQuantity(service.id, 1);
+                          }}
+                          className={`group flex flex-col justify-between rounded-2xl border p-3.5 sm:p-4 transition ${
                             isSelected
                               ? "border-accent bg-accent/10 ring-2 ring-accent/25 shadow-xs"
-                              : "border-border bg-bg/30 hover:border-accent/60 hover:bg-surface-muted/40"
+                              : "border-border bg-bg/30 hover:border-accent/60 hover:bg-surface-muted/40 cursor-pointer"
                           }`}
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <p className="font-semibold text-sm text-fg">
-                              {service.name}
-                            </p>
-                            <span className="shrink-0 rounded-full bg-accent/12 px-2.5 py-0.5 text-[11px] font-semibold text-accent border border-accent/25">
-                              {formatDuration(service.duration_minutes)}
-                            </span>
-                          </div>
-                          {service.description && (
-                            <p className="mt-1 hidden sm:block text-xs text-muted-fg line-clamp-2">
-                              {service.description}
-                            </p>
-                          )}
-                          <p className="mt-2 sm:mt-3 font-display text-xl font-semibold text-fg">
-                            {formatCurrency(
-                              Number(service.price),
-                              settings.currency_code,
-                              settings.currency_locale
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="font-semibold text-sm text-fg">
+                                {service.name}
+                              </p>
+                              <span className="shrink-0 rounded-full bg-accent/12 px-2.5 py-0.5 text-[11px] font-semibold text-accent border border-accent/25">
+                                {formatDuration(service.duration_minutes)}
+                              </span>
+                            </div>
+                            {service.description && (
+                              <p className="mt-1 hidden sm:block text-xs text-muted-fg line-clamp-2">
+                                {service.description}
+                              </p>
                             )}
-                          </p>
-                        </button>
+                          </div>
+
+                          <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-border/50">
+                            <p className="font-display text-xl font-semibold text-fg">
+                              {formatCurrency(
+                                Number(service.price),
+                                settings.currency_code,
+                                settings.currency_locale
+                              )}
+                            </p>
+
+                            {isSelected ? (
+                              <div
+                                className="inline-flex items-center gap-1.5 rounded-full border border-accent/35 bg-surface p-0.5"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateMainQuantity(service.id, -1)
+                                  }
+                                  aria-label={`Quitar ${service.name}`}
+                                  className="flex h-7 w-7 items-center justify-center rounded-full bg-bg text-fg border border-border hover:bg-surface-muted cursor-pointer"
+                                >
+                                  <Minus className="h-3.5 w-3.5" />
+                                </button>
+                                <span className="w-5 text-center text-xs font-bold text-fg">
+                                  {qty}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateMainQuantity(service.id, 1)
+                                  }
+                                  aria-label={`Agregar otro ${service.name}`}
+                                  className="flex h-7 w-7 items-center justify-center rounded-full bg-accent text-accent-fg hover:opacity-90 cursor-pointer"
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  updateMainQuantity(service.id, 1);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-fg hover:border-accent hover:text-accent transition cursor-pointer"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                Agregar
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       );
                     })}
                   </div>
                 )}
               </section>
 
-              {/* Step 2: Add-ons */}
+              {/* Step 2: Add-ons (with quantity stepper for all addons) */}
               {addonServices.length > 0 && (
                 <section className="rounded-3xl border border-border bg-surface p-4 sm:p-6 shadow-xs">
                   <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
@@ -692,44 +1068,28 @@ export function ClientBookingPanel({
                             </p>
                           </div>
 
-                          {addon.allow_quantity ? (
-                            <div className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg/60 p-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => updateAddonQuantity(addon, -1)}
-                                disabled={qty === 0}
-                                aria-label={`Quitar ${addon.name}`}
-                                className="flex h-7 w-7 items-center justify-center rounded-full bg-surface text-fg border border-border hover:bg-surface-muted disabled:opacity-40 cursor-pointer"
-                              >
-                                <Minus className="h-3.5 w-3.5" />
-                              </button>
-                              <span className="w-5 text-center text-xs font-semibold text-fg">
-                                {qty}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => updateAddonQuantity(addon, 1)}
-                                aria-label={`Agregar ${addon.name}`}
-                                className="flex h-7 w-7 items-center justify-center rounded-full bg-accent text-accent-fg hover:opacity-90 cursor-pointer"
-                              >
-                                <Plus className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ) : (
+                          <div className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg/60 p-1 shrink-0">
                             <button
                               type="button"
-                              onClick={() =>
-                                updateAddonQuantity(addon, qty > 0 ? -1 : 1)
-                              }
-                              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
-                                qty > 0
-                                  ? "bg-accent text-accent-fg"
-                                  : "border border-border bg-bg/60 text-fg hover:bg-surface-muted"
-                              }`}
+                              onClick={() => updateAddonQuantity(addon, -1)}
+                              disabled={qty === 0}
+                              aria-label={`Quitar ${addon.name}`}
+                              className="flex h-7 w-7 items-center justify-center rounded-full bg-surface text-fg border border-border hover:bg-surface-muted disabled:opacity-40 cursor-pointer"
                             >
-                              {qty > 0 ? "Listo ✓" : "+ Agregar"}
+                              <Minus className="h-3.5 w-3.5" />
                             </button>
-                          )}
+                            <span className="w-5 text-center text-xs font-semibold text-fg">
+                              {qty}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateAddonQuantity(addon, 1)}
+                              aria-label={`Agregar ${addon.name}`}
+                              className="flex h-7 w-7 items-center justify-center rounded-full bg-accent text-accent-fg hover:opacity-90 cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
@@ -754,12 +1114,23 @@ export function ClientBookingPanel({
                       {formatWorkingDaysSummary(settings.working_days)} ·{" "}
                       {formatTime12h(settings.work_start_time)}–
                       {formatTime12h(settings.work_end_time)}
+                      {totalDuration > 0 && (
+                        <>
+                          {" "}
+                          · Requiere{" "}
+                          <strong className="text-fg">
+                            {formatDuration(totalDuration)}
+                          </strong>
+                        </>
+                      )}
                       {!isAdminUser && (
                         <>
                           {" "}
                           · Antelación:{" "}
-                          {minNoticeHours > 0 ? `mín. ${minNoticeHours} h` : "inmediata"} / máx.{" "}
-                          {maxAdvanceDays} d
+                          {minNoticeHours > 0
+                            ? `mín. ${minNoticeHours} h`
+                            : "inmediata"}{" "}
+                          / máx. {maxAdvanceDays} d
                         </>
                       )}
                     </p>
@@ -816,8 +1187,8 @@ export function ClientBookingPanel({
                           Fecha fuera del rango permitido
                         </p>
                         <p className="mt-0.5 text-xs opacity-90">
-                          Solo se permite agendar hasta con {maxAdvanceDays} días
-                          de anticipación (hasta el {maxDateISO}).
+                          Solo se permite agendar hasta con {maxAdvanceDays}{" "}
+                          días de anticipación (hasta el {maxDateISO}).
                         </p>
                       </div>
                     </div>
@@ -854,13 +1225,13 @@ export function ClientBookingPanel({
                       <Loader2 className="h-4 w-4 animate-spin" />
                       Consultando bloques libres...
                     </div>
-                  ) : !selectedMain ? (
+                  ) : selectedMainList.length === 0 ? (
                     <p className="py-6 text-center text-sm text-muted-fg">
-                      Primero selecciona un servicio principal.
+                      Primero selecciona al menos un servicio en el Paso 1.
                     </p>
                   ) : availableSlots.length === 0 ? (
                     <div className="rounded-2xl border border-border bg-bg/50 p-5 text-center text-xs sm:text-sm text-muted-fg">
-                      No hay bloques libres de{" "}
+                      No hay bloques libres continuos de{" "}
                       <strong>{formatDuration(totalDuration)}</strong> para esta
                       fecha
                       {!isAdminUser && minNoticeHours > 0
@@ -872,7 +1243,8 @@ export function ClientBookingPanel({
                     <div>
                       <p className="mb-3 text-xs text-muted-fg capitalize">
                         {formatDateSpanish(selectedDate)} ·{" "}
-                        {availableSlots.length} horario(s) libre(s):
+                        {availableSlots.length} horario(s) libre(s) para{" "}
+                        {formatDuration(totalDuration)}:
                       </p>
                       <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
                         {availableSlots.map((slot) => {
@@ -881,7 +1253,9 @@ export function ClientBookingPanel({
                             <button
                               key={slot.startTime}
                               type="button"
-                              onClick={() => setSelectedStartTime(slot.startTime)}
+                              onClick={() =>
+                                setSelectedStartTime(slot.startTime)
+                              }
                               className={`flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 text-center transition cursor-pointer ${
                                 isChosen
                                   ? "border-accent bg-accent text-accent-fg shadow-sm"
@@ -906,93 +1280,47 @@ export function ClientBookingPanel({
                   )}
                 </div>
 
-                {/* Compact Mobile Notes Input */}
-                <div className="mt-5 border-t border-border/60 pt-4 lg:hidden">
-                  <label className="mb-1.5 block text-xs font-medium text-muted-fg">
-                    Notas o preferencias (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Ej. Tonos beige, uñas almendradas..."
-                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2.5 text-xs text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none"
-                  />
+                {/* Mobile Itemized Summary + Notes (shown before sticky bottom bar) */}
+                <div className="mt-5 space-y-4 border-t border-border/60 pt-4 lg:hidden">
+                  <div>
+                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
+                      Detalle de tu reserva
+                    </p>
+                    {renderItemizedBreakdown()}
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-muted-fg">
+                      Notas o preferencias (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      placeholder="Ej. Tonos beige, uñas almendradas..."
+                      className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2.5 text-xs text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none"
+                    />
+                  </div>
                 </div>
               </section>
             </div>
 
-            {/* Desktop Sticky Booking Summary */}
+            {/* Desktop Sticky Itemized Booking Summary */}
             <aside className="hidden lg:block lg:col-span-4">
               <div className="sticky top-24 relative overflow-hidden rounded-3xl border border-accent/35 bg-surface p-6 shadow-md space-y-5">
                 <div className="absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r from-primary via-accent to-accent/60" />
                 <div className="pt-1">
                   <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
-                    Resumen de tu cita
+                    Resumen de tu reserva
                   </p>
                   <h3 className="mt-1 font-display text-2xl font-semibold text-fg">
-                    Confirmación en 1 clic
+                    Desglose por servicio
                   </h3>
                 </div>
 
-                <div className="space-y-3 border-y border-border/70 py-4 text-sm">
-                  <div className="flex justify-between gap-2">
-                    <span className="text-muted-fg">Servicio</span>
-                    <span className="font-medium text-right text-fg">
-                      {selectedMain?.name ?? "Sin seleccionar"}
-                    </span>
-                  </div>
+                {renderItemizedBreakdown()}
 
-                  {selectedAddonsList.length > 0 && (
-                    <div className="space-y-1.5 pt-1">
-                      <span className="text-xs text-muted-fg">Adicionales:</span>
-                      {selectedAddonsList.map(({ service, quantity }) => (
-                        <div
-                          key={service.id}
-                          className="flex justify-between gap-2 text-xs"
-                        >
-                          <span className="text-fg">
-                            {service.name}
-                            {quantity > 1 ? ` × ${quantity}` : ""}
-                          </span>
-                          <span className="text-muted-fg">
-                            {formatCurrency(
-                              Number(service.price) * quantity,
-                              settings.currency_code,
-                              settings.currency_locale
-                            )}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="flex justify-between gap-2 pt-1">
-                    <span className="text-muted-fg">Fecha</span>
-                    <span className="font-medium capitalize text-right text-fg">
-                      {selectedDate}
-                    </span>
-                  </div>
-
-                  <div className="flex justify-between gap-2">
-                    <span className="text-muted-fg">Horario</span>
-                    <span className="font-medium text-right text-fg">
-                      {selectedSlotObj
-                        ? `${selectedSlotObj.startLabel} – ${selectedSlotObj.endLabel}`
-                        : "Elige un bloque"}
-                    </span>
-                  </div>
-
-                  <div className="flex justify-between gap-2">
-                    <span className="text-muted-fg">Duración total</span>
-                    <span className="inline-flex items-center gap-1 font-medium text-fg">
-                      <Clock className="h-3.5 w-3.5 text-accent" />
-                      {formatDuration(totalDuration)}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-baseline justify-between">
+                <div className="flex items-baseline justify-between border-t border-border/70 pt-3">
                   <span className="text-sm font-medium text-muted-fg">
                     Total estimado
                   </span>
@@ -1020,7 +1348,11 @@ export function ClientBookingPanel({
 
                 <button
                   type="button"
-                  disabled={!selectedMain || !selectedStartTime || isPending}
+                  disabled={
+                    selectedMainList.length === 0 ||
+                    !selectedStartTime ||
+                    isPending
+                  }
                   onClick={handleBookAppointment}
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-5 py-3.5 text-sm font-semibold text-accent-fg shadow-md shadow-accent/20 transition hover:opacity-92 disabled:opacity-45 cursor-pointer"
                 >
@@ -1064,8 +1396,14 @@ export function ClientBookingPanel({
               <div className="grid gap-3 sm:gap-4">
                 {appointments.map((appt) => {
                   const canCancel =
-                    (appt.status === "pending" || appt.status === "confirmed") &&
+                    (appt.status === "pending" ||
+                      appt.status === "confirmed") &&
                     appt.appointment_date >= todayISO;
+                  const itemizedServices: AppointmentAddon[] =
+                    Array.isArray(appt.selected_services) &&
+                    appt.selected_services.length > 0
+                      ? appt.selected_services
+                      : [];
                   return (
                     <div
                       key={appt.id}
@@ -1087,18 +1425,37 @@ export function ClientBookingPanel({
                           {appt.main_service_name}
                         </h3>
 
-                        {Array.isArray(appt.addons) && appt.addons.length > 0 && (
-                          <p className="text-xs text-muted-fg">
-                            Adicionales:{" "}
-                            {appt.addons
-                              .map((a) =>
-                                a.quantity > 1
-                                  ? `${a.name} × ${a.quantity}`
-                                  : a.name
-                              )
-                              .join(", ")}
-                          </p>
+                        {itemizedServices.length > 1 && (
+                          <ul className="space-y-0.5 text-xs text-muted-fg">
+                            {itemizedServices.map((s) => (
+                              <li key={s.id}>
+                                • {s.name}
+                                {s.quantity > 1 ? ` × ${s.quantity}` : ""} (
+                                {formatDuration(s.unit_duration * s.quantity)} ·{" "}
+                                {formatCurrency(
+                                  Number(s.unit_price) * s.quantity,
+                                  settings.currency_code,
+                                  settings.currency_locale
+                                )}
+                                )
+                              </li>
+                            ))}
+                          </ul>
                         )}
+
+                        {Array.isArray(appt.addons) &&
+                          appt.addons.length > 0 && (
+                            <p className="text-xs text-muted-fg">
+                              Adicionales:{" "}
+                              {appt.addons
+                                .map((a) =>
+                                  a.quantity > 1
+                                    ? `${a.name} × ${a.quantity}`
+                                    : a.name
+                                )
+                                .join(", ")}
+                            </p>
+                          )}
 
                         {appt.notes && (
                           <p className="text-xs italic text-muted-fg">
@@ -1192,8 +1549,15 @@ export function ClientBookingPanel({
             <div className="min-w-0">
               <p className="text-[11px] text-muted-fg truncate">
                 {selectedSlotObj
-                  ? `${selectedDate} · ${selectedSlotObj.startLabel}`
-                  : `${formatDuration(totalDuration)} · Elige horario`}
+                  ? `${selectedDate} · ${selectedSlotObj.startLabel} (${formatDuration(
+                      totalDuration
+                    )})`
+                  : allSelectedItems.length > 0
+                  ? `${allSelectedItems.reduce(
+                      (s, i) => s + i.quantity,
+                      0
+                    )} ítem(s) · ${formatDuration(totalDuration)}`
+                  : "Elige tus servicios"}
               </p>
               <p className="font-display text-2xl font-semibold leading-none text-accent">
                 {formatCurrency(
@@ -1205,7 +1569,7 @@ export function ClientBookingPanel({
             </div>
             <button
               type="button"
-              disabled={!selectedMain || isPending}
+              disabled={selectedMainList.length === 0 || isPending}
               onClick={() => {
                 if (!selectedStartTime) {
                   slotsSectionRef.current?.scrollIntoView({

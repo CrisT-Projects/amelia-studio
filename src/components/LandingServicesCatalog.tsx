@@ -1,10 +1,6 @@
-"use client";
-
-import { useMemo, useState } from "react";
 import { formatCurrency, formatDuration } from "@/lib/themes";
 import { sortServicesList } from "@/lib/service-sort";
-import { ServiceSortControl } from "@/components/ServiceSortControl";
-import type { Service, ServiceSortMode, SiteSettings } from "@/lib/types";
+import type { Service, SiteSettings } from "@/lib/types";
 
 interface LandingServicesCatalogProps {
   mainServices: Service[];
@@ -17,17 +13,9 @@ export function LandingServicesCatalog({
   addonServices,
   settings,
 }: LandingServicesCatalogProps) {
-  const [sortMode, setSortMode] = useState<ServiceSortMode>("relevance");
-
-  const sortedMain = useMemo(
-    () => sortServicesList(mainServices, sortMode),
-    [mainServices, sortMode]
-  );
-
-  const sortedAddons = useMemo(
-    () => sortServicesList(addonServices, sortMode),
-    [addonServices, sortMode]
-  );
+  const sortMode = settings.service_sort_mode ?? "price_desc";
+  const sortedMain = sortServicesList(mainServices, sortMode);
+  const sortedAddons = sortServicesList(addonServices, sortMode);
 
   return (
     <section
@@ -35,22 +23,14 @@ export function LandingServicesCatalog({
       className="border-t border-accent/20 bg-surface/70 py-14 sm:py-16"
     >
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.22em] text-accent">
-              <span className="h-px w-6 bg-accent" />
-              Catálogo en tiempo real
-            </p>
-            <h2 className="mt-1.5 font-display text-3xl font-semibold text-fg sm:text-4xl">
-              Nuestros Servicios
-            </h2>
-          </div>
-
-          <ServiceSortControl
-            value={sortMode}
-            onChange={setSortMode}
-            className="self-start sm:self-auto"
-          />
+        <div>
+          <p className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.22em] text-accent">
+            <span className="h-px w-6 bg-accent" />
+            Catálogo en tiempo real
+          </p>
+          <h2 className="mt-1.5 font-display text-3xl font-semibold text-fg sm:text-4xl">
+            Nuestros Servicios
+          </h2>
         </div>
 
         <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
