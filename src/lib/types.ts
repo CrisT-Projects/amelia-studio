@@ -2,6 +2,8 @@ export type UserRole = "admin" | "client";
 
 export type ServiceCategory = "main" | "addon";
 
+export type ServiceSortMode = "relevance" | "price_desc" | "price_asc";
+
 export type AppointmentStatus = "pending" | "confirmed" | "cancelled" | "completed";
 
 export type ThemePresetId =
@@ -85,6 +87,7 @@ export interface BlockedDate {
   start_time: string | null; // HH:MM:SS or null (full day)
   end_time: string | null; // HH:MM:SS or null (full day)
   reason: string;
+  show_reason_to_client: boolean;
   created_by: string | null;
   created_at: string;
 }

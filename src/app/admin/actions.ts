@@ -6,9 +6,11 @@ import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
 import { minutesToTime, timeToMinutes } from "@/lib/availability";
 import {
   sendAdminBookingCancelledEmail,
+  sendBlockedScheduleBroadcastEmail,
   sendClientBookingCancelledEmail,
   sendClientBookingConfirmedEmail,
   sendClientBookingPendingEmail,
+  type BroadcastEmailResult,
 } from "@/lib/email";
 import {
   dispatchDueReminders,
@@ -468,11 +470,85 @@ export async function deleteServiceAction(
   }
 }
 
+export async function reorderServicesAction(
+  orderedIds: string[]
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const cleanIds = orderedIds.filter((id) => typeof id === "string" && id.trim());
+    if (cleanIds.length === 0) {
+      return { ok: true };
+    }
+
+    const updates = cleanIds.map((id, index) =>
+      supabase
+        .from("services")
+        .update({ sort_order: index + 1, updated_at: new Date().toISOString() })
+        .eq("id", id)
+    );
+
+    const results = await Promise.all(updates);
+    const failed = results.find((r) => r.error);
+    if (failed?.error) {
+      return { ok: false, error: failed.error.message };
+    }
+
+    revalidatePath("/admin");
+    revalidatePath("/reservar");
+    revalidatePath("/");
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Error reordenando servicios.",
+    };
+  }
+}
+
+async function broadcastBlockNoticeToClients(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  blocks: BlockedDate[]
+): Promise<BroadcastEmailResult> {
+  const [settings, clientsRes] = await Promise.all([
+    getSiteSettings(),
+    supabase
+      .from("profiles")
+      .select("email, full_name")
+      .eq("role", "client")
+      .neq("email", ""),
+  ]);
+
+  const recipients = (clientsRes.data ?? []) as {
+    email: string;
+    full_name: string;
+  }[];
+
+  return sendBlockedScheduleBroadcastEmail({
+    brandName: settings.brand_name,
+    studioReplyTo: settings.notification_email,
+    blocks: blocks.map((b) => ({
+      blocked_date: b.blocked_date,
+      start_time: b.start_time,
+      end_time: b.end_time,
+      reason: b.reason,
+      show_reason_to_client: Boolean(b.show_reason_to_client),
+    })),
+    recipients,
+  });
+}
+
 export async function addBlockedDateRangeAction(
   startDate: string,
   endDate: string,
-  reason: string
-): Promise<{ ok: true; added: BlockedDate[] } | { ok: false; error: string }> {
+  reason: string,
+  showReasonToClient = false,
+  notifyClients = false
+): Promise<
+  | { ok: true; added: BlockedDate[]; notificationStats?: BroadcastEmailResult }
+  | { ok: false; error: string }
+> {
   try {
     const { profile } = await requireAdmin();
     const supabase = await createClient();
@@ -504,7 +580,10 @@ export async function addBlockedDateRangeAction(
       if (existingFull?.id) {
         const { data: updated, error } = await supabase
           .from("blocked_dates")
-          .update({ reason: reason.trim() || "Vacaciones / Sin servicio" })
+          .update({
+            reason: reason.trim() || "Vacaciones / Sin servicio",
+            show_reason_to_client: Boolean(showReasonToClient),
+          })
           .eq("id", existingFull.id)
           .select("*")
           .single();
@@ -518,6 +597,7 @@ export async function addBlockedDateRangeAction(
             start_time: null,
             end_time: null,
             reason: reason.trim() || "Vacaciones / Sin servicio",
+            show_reason_to_client: Boolean(showReasonToClient),
             created_by: profile.id,
           })
           .select("*")
@@ -530,9 +610,14 @@ export async function addBlockedDateRangeAction(
       safety += 1;
     }
 
+    let notificationStats: BroadcastEmailResult | undefined;
+    if (notifyClients && added.length > 0) {
+      notificationStats = await broadcastBlockNoticeToClients(supabase, added);
+    }
+
     revalidatePath("/admin");
     revalidatePath("/reservar");
-    return { ok: true, added };
+    return { ok: true, added, notificationStats };
   } catch (err) {
     return {
       ok: false,
@@ -545,8 +630,13 @@ export async function addBlockedTimeRangeAction(
   blockedDate: string,
   startTime: string,
   endTime: string,
-  reason: string
-): Promise<{ ok: true; added: BlockedDate } | { ok: false; error: string }> {
+  reason: string,
+  showReasonToClient = false,
+  notifyClients = false
+): Promise<
+  | { ok: true; added: BlockedDate; notificationStats?: BroadcastEmailResult }
+  | { ok: false; error: string }
+> {
   try {
     const { profile } = await requireAdmin();
     const supabase = await createClient();
@@ -568,6 +658,7 @@ export async function addBlockedTimeRangeAction(
         start_time: normStart,
         end_time: normEnd,
         reason: reason.trim() || "Horario bloqueado",
+        show_reason_to_client: Boolean(showReasonToClient),
         created_by: profile.id,
       })
       .select("*")
@@ -580,13 +671,137 @@ export async function addBlockedTimeRangeAction(
       };
     }
 
+    const added = data as BlockedDate;
+    let notificationStats: BroadcastEmailResult | undefined;
+    if (notifyClients) {
+      notificationStats = await broadcastBlockNoticeToClients(supabase, [added]);
+    }
+
     revalidatePath("/admin");
     revalidatePath("/reservar");
-    return { ok: true, added: data as BlockedDate };
+    return { ok: true, added, notificationStats };
   } catch (err) {
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Error bloqueando horario.",
+    };
+  }
+}
+
+export interface UpdateBlockedDateInput {
+  id: string;
+  blocked_date: string;
+  block_type: "full_day" | "time_range";
+  start_time?: string | null;
+  end_time?: string | null;
+  reason: string;
+  show_reason_to_client: boolean;
+  notify_clients?: boolean;
+}
+
+export async function updateBlockedDateAction(
+  input: UpdateBlockedDateInput
+): Promise<
+  | { ok: true; updated: BlockedDate; notificationStats?: BroadcastEmailResult }
+  | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    if (!input.id || !input.blocked_date) {
+      return { ok: false, error: "Selecciona una fecha válida." };
+    }
+
+    let normStart: string | null = null;
+    let normEnd: string | null = null;
+
+    if (input.block_type === "time_range") {
+      const s = (input.start_time ?? "").trim();
+      const e = (input.end_time ?? "").trim();
+      normStart = s.length === 5 ? `${s}:00` : s;
+      normEnd = e.length === 5 ? `${e}:00` : e;
+      if (!normStart || !normEnd || normEnd <= normStart) {
+        return {
+          ok: false,
+          error: "La hora de fin debe ser posterior a la hora de inicio.",
+        };
+      }
+    }
+
+    const { data, error } = await supabase
+      .from("blocked_dates")
+      .update({
+        blocked_date: input.blocked_date,
+        start_time: normStart,
+        end_time: normEnd,
+        reason:
+          input.reason.trim() ||
+          (input.block_type === "full_day"
+            ? "Vacaciones / Sin servicio"
+            : "Horario bloqueado"),
+        show_reason_to_client: Boolean(input.show_reason_to_client),
+      })
+      .eq("id", input.id)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        ok: false,
+        error: error?.message || "No se pudo actualizar el bloqueo.",
+      };
+    }
+
+    const updated = data as BlockedDate;
+    let notificationStats: BroadcastEmailResult | undefined;
+    if (input.notify_clients) {
+      notificationStats = await broadcastBlockNoticeToClients(supabase, [
+        updated,
+      ]);
+    }
+
+    revalidatePath("/admin");
+    revalidatePath("/reservar");
+    return { ok: true, updated, notificationStats };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Error actualizando bloqueo.",
+    };
+  }
+}
+
+export async function notifyClientsAboutBlockAction(
+  blockId: string
+): Promise<
+  { ok: true; notificationStats: BroadcastEmailResult } | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const { data, error } = await supabase
+      .from("blocked_dates")
+      .select("*")
+      .eq("id", blockId)
+      .single();
+
+    if (error || !data) {
+      return { ok: false, error: "No se encontró el bloqueo seleccionado." };
+    }
+
+    const notificationStats = await broadcastBlockNoticeToClients(supabase, [
+      data as BlockedDate,
+    ]);
+    return { ok: true, notificationStats };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error enviando notificación a clientas.",
     };
   }
 }

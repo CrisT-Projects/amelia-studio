@@ -31,9 +31,11 @@ import {
   isWorkingDay,
 } from "@/lib/availability";
 import { formatCurrency, formatDuration } from "@/lib/themes";
+import { sortServicesList } from "@/lib/service-sort";
 import { BrandMark } from "@/components/BrandMark";
 import { StatusBadge } from "@/components/StatusBadge";
 import { AddToCalendarButton } from "@/components/AddToCalendarButton";
+import { ServiceSortControl } from "@/components/ServiceSortControl";
 import {
   cancelOwnAppointmentAction,
   createAppointmentAction,
@@ -44,6 +46,7 @@ import type {
   BusySlot,
   Profile,
   Service,
+  ServiceSortMode,
   SiteSettings,
 } from "@/lib/types";
 
@@ -71,16 +74,25 @@ export function ClientBookingPanel({
   const slotsSectionRef = useRef<HTMLElement>(null);
 
   const [services, setServices] = useState<Service[]>(initialServices);
+  const [serviceSort, setServiceSort] = useState<ServiceSortMode>("relevance");
   const [blockedDates, setBlockedDates] = useState<BlockedDate[]>(initialBlockedDates);
   const [appointments, setAppointments] = useState<Appointment[]>(initialAppointments);
 
   const mainServices = useMemo(
-    () => services.filter((s) => s.category === "main" && s.is_active),
-    [services]
+    () =>
+      sortServicesList(
+        services.filter((s) => s.category === "main" && s.is_active),
+        serviceSort
+      ),
+    [services, serviceSort]
   );
   const addonServices = useMemo(
-    () => services.filter((s) => s.category === "addon" && s.is_active),
-    [services]
+    () =>
+      sortServicesList(
+        services.filter((s) => s.category === "addon" && s.is_active),
+        serviceSort
+      ),
+    [services, serviceSort]
   );
 
   const [selectedMainId, setSelectedMainId] = useState<string>(
@@ -155,7 +167,14 @@ export function ClientBookingPanel({
             .from("blocked_dates")
             .select("*")
             .order("blocked_date", { ascending: true });
-          if (data) setBlockedDates(data as BlockedDate[]);
+          if (data) {
+            setBlockedDates(
+              (data as BlockedDate[]).map((b) => ({
+                ...b,
+                reason: b.show_reason_to_client ? b.reason : "",
+              }))
+            );
+          }
         }
       )
       .subscribe();
@@ -580,12 +599,20 @@ export function ClientBookingPanel({
             <div className="space-y-5 sm:space-y-7 lg:col-span-8">
               {/* Step 1: Main Service */}
               <section className="rounded-3xl border border-border bg-surface p-4 sm:p-6 shadow-xs">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
-                  Paso 1
-                </span>
-                <h2 className="font-display text-xl font-semibold text-fg sm:text-2xl">
-                  Elige tu servicio principal
-                </h2>
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
+                      Paso 1
+                    </span>
+                    <h2 className="font-display text-xl font-semibold text-fg sm:text-2xl">
+                      Elige tu servicio principal
+                    </h2>
+                  </div>
+                  <ServiceSortControl
+                    value={serviceSort}
+                    onChange={setServiceSort}
+                  />
+                </div>
 
                 {mainServices.length === 0 ? (
                   <p className="mt-4 text-sm text-muted-fg">
@@ -771,8 +798,10 @@ export function ClientBookingPanel({
                           ? ` (${formatTime12h(b.start_time)}–${formatTime12h(
                               b.end_time
                             )})`
-                          : ""}{" "}
-                        · {b.reason}
+                          : ""}
+                        {b.show_reason_to_client && b.reason
+                          ? ` · ${b.reason}`
+                          : ""}
                       </span>
                     ))}
                   </div>
@@ -813,7 +842,10 @@ export function ClientBookingPanel({
                           Sin servicio el {formatDateSpanish(selectedDate)}
                         </p>
                         <p className="mt-0.5 text-xs opacity-90">
-                          Motivo: {fullDayBlockedRecord.reason}.
+                          {fullDayBlockedRecord.show_reason_to_client &&
+                          fullDayBlockedRecord.reason
+                            ? `Motivo: ${fullDayBlockedRecord.reason}.`
+                            : "No hay atención disponible en esta fecha. Prueba elegir otro día."}
                         </p>
                       </div>
                     </div>

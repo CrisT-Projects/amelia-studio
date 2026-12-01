@@ -619,3 +619,173 @@ export async function sendAppointmentReminderEmail(
     html,
   });
 }
+
+export interface BlockedScheduleBroadcastPayload {
+  brandName: string;
+  studioReplyTo?: string;
+  blocks: {
+    blocked_date: string;
+    start_time: string | null;
+    end_time: string | null;
+    reason: string;
+    show_reason_to_client: boolean;
+  }[];
+  recipients: { email: string; full_name: string }[];
+}
+
+export interface BroadcastEmailResult {
+  total: number;
+  sent: number;
+  failed: number;
+}
+
+/**
+ * Broadcasts a schedule closure / blocked hours notice to all registered clients.
+ * Respects show_reason_to_client so private admin reasons are never leaked.
+ */
+export async function sendBlockedScheduleBroadcastEmail(
+  payload: BlockedScheduleBroadcastPayload
+): Promise<BroadcastEmailResult> {
+  const uniqueRecipients = Array.from(
+    new Map(
+      payload.recipients
+        .filter((r) => r.email && r.email.includes("@"))
+        .map((r) => [r.email.trim().toLowerCase(), r])
+    ).values()
+  );
+
+  if (uniqueRecipients.length === 0 || payload.blocks.length === 0) {
+    return { total: uniqueRecipients.length, sent: 0, failed: 0 };
+  }
+
+  const bookingUrl = `${getBaseSiteUrl()}/reservar`;
+  const sortedBlocks = [...payload.blocks].sort((a, b) =>
+    a.blocked_date.localeCompare(b.blocked_date)
+  );
+
+  const itemsHtml = sortedBlocks
+    .map((b) => {
+      const dateLabel = formatDateSpanish(b.blocked_date);
+      const timeLabel =
+        b.start_time && b.end_time
+          ? `${formatTime12h(b.start_time)} – ${formatTime12h(b.end_time)}`
+          : "Todo el día";
+      const publicReason =
+        b.show_reason_to_client && b.reason.trim()
+          ? `<div style="margin-top:4px;font-size:13px;color:#6f5b4c;">Motivo: ${escapeHtml(
+              b.reason.trim()
+            )}</div>`
+          : "";
+
+      return `
+        <li style="padding:10px 0;border-bottom:1px solid #efe3d5;list-style:none;">
+          <div style="font-size:14px;font-weight:600;color:#1b1410;text-transform:capitalize;">${escapeHtml(
+            dateLabel
+          )}</div>
+          <div style="margin-top:2px;font-size:13px;color:#8c4f24;font-weight:600;">${escapeHtml(
+            timeLabel
+          )}</div>
+          ${publicReason}
+        </li>
+      `;
+    })
+    .join("");
+
+  const firstBlock = sortedBlocks[0];
+  const subject =
+    sortedBlocks.length === 1
+      ? `Aviso de horario en ${payload.brandName} · ${firstBlock.blocked_date}`
+      : `Aviso de fechas sin atención en ${payload.brandName} (${sortedBlocks.length} días)`;
+
+  const buildHtmlForRecipient = (fullName: string) => {
+    const firstName = fullName.trim().split(" ")[0] || "Hola";
+    return `
+      <div style="font-family:'Helvetica Neue',Arial,sans-serif;background:#f6efe7;padding:32px 16px;color:#1b1410;">
+        <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #decbb6;border-radius:16px;overflow:hidden;">
+          <div style="height:6px;background:linear-gradient(90deg,#1c1410,#a86434);"></div>
+          <div style="background:#1c1410;color:#fcf7f1;padding:24px 28px;">
+            <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">Aviso Importante</p>
+            <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.12em;">${escapeHtml(
+              payload.brandName
+            )}</h1>
+          </div>
+          <div style="padding:28px;">
+            <p style="margin:0 0 16px;font-size:15px;color:#4a433d;line-height:1.55;">
+              ¡Hola <strong>${escapeHtml(firstName)}</strong>! Te informamos que no habrá atención disponible en <strong>${escapeHtml(
+                payload.brandName
+              )}</strong> durante el siguiente horario para que puedas programar tus citas con tranquilidad:
+            </p>
+
+            <ul style="margin:0 0 20px;padding:0;border-top:1px solid #efe3d5;">
+              ${itemsHtml}
+            </ul>
+
+            <p style="margin:0 0 8px;font-size:13px;color:#6f5b4c;line-height:1.5;">
+              El resto de días y horarios siguen abiertos normalmente en nuestra agenda en línea.
+            </p>
+
+            ${renderActionButton(bookingUrl, "Ver horarios disponibles")}
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
+  let sent = 0;
+  let failed = 0;
+
+  const smtpUser = process.env.SMTP_USER?.trim();
+  const smtpPass = process.env.SMTP_PASS?.replace(/\s+/g, "").trim();
+
+  if (smtpUser && smtpPass) {
+    const smtpHost = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
+    const smtpPort = Number(process.env.SMTP_PORT || 465);
+    const transporter = nodemailer.createTransport({
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpPort === 465,
+      auth: { user: smtpUser, pass: smtpPass },
+    });
+    const fromHeader =
+      process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
+      `${payload.brandName} <${smtpUser}>`;
+
+    // Send in small batches of 5 to stay fast and respect Gmail limits
+    const batchSize = 5;
+    for (let i = 0; i < uniqueRecipients.length; i += batchSize) {
+      const batch = uniqueRecipients.slice(i, i + batchSize);
+      const results = await Promise.allSettled(
+        batch.map((recipient) =>
+          transporter.sendMail({
+            from: fromHeader,
+            to: recipient.email.trim(),
+            replyTo: payload.studioReplyTo,
+            subject,
+            html: buildHtmlForRecipient(recipient.full_name || "Clienta"),
+          })
+        )
+      );
+      for (const r of results) {
+        if (r.status === "fulfilled") sent += 1;
+        else failed += 1;
+      }
+    }
+
+    return { total: uniqueRecipients.length, sent, failed };
+  }
+
+  // Fallback to sendEmail (Resend)
+  for (const recipient of uniqueRecipients) {
+    const res = await sendEmail({
+      to: recipient.email.trim(),
+      replyTo: payload.studioReplyTo,
+      brandName: payload.brandName,
+      subject,
+      html: buildHtmlForRecipient(recipient.full_name || "Clienta"),
+    });
+    if (res.sent) sent += 1;
+    else failed += 1;
+  }
+
+  return { total: uniqueRecipients.length, sent, failed };
+}

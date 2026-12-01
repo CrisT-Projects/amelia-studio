@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   BarChart3,
   Bell,
   Calendar,
@@ -16,6 +18,8 @@ import {
   Clock,
   Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   List,
   Loader2,
   LogOut,
@@ -46,12 +50,14 @@ import {
   formatDuration,
   resolveThemeVariables,
 } from "@/lib/themes";
+import { sortServicesList } from "@/lib/service-sort";
 import { BrandMark } from "@/components/BrandMark";
 import { StatusBadge } from "@/components/StatusBadge";
 import { AddToCalendarButton } from "@/components/AddToCalendarButton";
 import { AdminAnalyticsPanel } from "@/components/AdminAnalyticsPanel";
 import { AdminBookingModal } from "@/components/AdminBookingModal";
 import { ShareStudioModal } from "@/components/ShareStudioModal";
+import { ServiceSortControl } from "@/components/ServiceSortControl";
 import {
   AdminAgendaCalendar,
   getRangeForCalendar,
@@ -64,9 +70,12 @@ import {
   getAppointmentsByDateAction,
   getAppointmentsInRangeAction,
   getVisitAnalyticsAction,
+  notifyClientsAboutBlockAction,
   removeBlockedDateAction,
+  reorderServicesAction,
   runRemindersNowAction,
   updateAppointmentStatusAction,
+  updateBlockedDateAction,
   updateScheduleSettingsAction,
   updateSiteSettingsAction,
   upsertServiceAction,
@@ -78,6 +87,7 @@ import type {
   Profile,
   Service,
   ServiceCategory,
+  ServiceSortMode,
   SiteSettings,
   ThemePresetId,
   VisitAnalyticsSummary,
@@ -170,6 +180,7 @@ export function AdminDashboard({
 
   // ==================== SERVICES INLINE CRUD STATE ====================
   const [services, setServices] = useState<Service[]>(initialServices);
+  const [serviceSort, setServiceSort] = useState<ServiceSortMode>("relevance");
   const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
   const [creatingCategory, setCreatingCategory] = useState<ServiceCategory | null>(
     null
@@ -217,6 +228,19 @@ export function AdminDashboard({
   const [blockTimeStart, setBlockTimeStart] = useState<string>("12:00");
   const [blockTimeEnd, setBlockTimeEnd] = useState<string>("14:00");
   const [blockReason, setBlockReason] = useState<string>("Vacaciones");
+  const [blockShowReason, setBlockShowReason] = useState<boolean>(false);
+  const [blockNotifyClients, setBlockNotifyClients] = useState<boolean>(false);
+
+  // Inline Edit Blocked Date State
+  const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
+  const [editBlockType, setEditBlockType] = useState<"full_day" | "time_range">("full_day");
+  const [editBlockDate, setEditBlockDate] = useState<string>(getLocalTodayISO());
+  const [editBlockTimeStart, setEditBlockTimeStart] = useState<string>("12:00");
+  const [editBlockTimeEnd, setEditBlockTimeEnd] = useState<string>("14:00");
+  const [editBlockReason, setEditBlockReason] = useState<string>("");
+  const [editBlockShowReason, setEditBlockShowReason] = useState<boolean>(false);
+  const [editBlockNotifyClients, setEditBlockNotifyClients] = useState<boolean>(false);
+  const [notifyingBlockId, setNotifyingBlockId] = useState<string | null>(null);
 
   // ==================== BRANDING & THEME STATE ====================
   const [brandName, setBrandName] = useState(initialSettings.brand_name);
@@ -537,6 +561,37 @@ export function AdminDashboard({
     });
   }
 
+  function handleMoveService(
+    category: ServiceCategory,
+    index: number,
+    direction: -1 | 1
+  ) {
+    const list = sortServicesList(
+      services.filter((s) => s.category === category),
+      "relevance"
+    );
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= list.length) return;
+
+    const reordered = [...list];
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(targetIdx, 0, moved);
+
+    const orderMap = new Map(reordered.map((s, idx) => [s.id, idx + 1]));
+    setServices((prev) =>
+      prev.map((s) =>
+        orderMap.has(s.id) ? { ...s, sort_order: orderMap.get(s.id)! } : s
+      )
+    );
+
+    startTransition(async () => {
+      const res = await reorderServicesAction(reordered.map((s) => s.id));
+      if (!res.ok) {
+        notify("error", res.error);
+      }
+    });
+  }
+
   // ==================== SCHEDULE, NOTICE, REMINDERS & BLOCKS HANDLERS ====================
   function toggleWorkingDay(day: number) {
     setWorkingDays((prev) =>
@@ -596,6 +651,16 @@ export function AdminDashboard({
     setRunningReminders(false);
   }
 
+  function formatBroadcastSummary(stats?: {
+    total: number;
+    sent: number;
+    failed: number;
+  }) {
+    if (!stats) return "";
+    if (stats.total === 0) return " (no hay clientas registradas para notificar)";
+    return ` · Notificación enviada a ${stats.sent}/${stats.total} clienta(s)`;
+  }
+
   function handleAddBlock(e: React.FormEvent) {
     e.preventDefault();
     startTransition(async () => {
@@ -603,7 +668,9 @@ export function AdminDashboard({
         const res = await addBlockedDateRangeAction(
           blockStart,
           blockEnd || blockStart,
-          blockReason
+          blockReason,
+          blockShowReason,
+          blockNotifyClients
         );
         if (!res.ok) {
           notify("error", res.error);
@@ -616,16 +683,21 @@ export function AdminDashboard({
             a.blocked_date.localeCompare(b.blocked_date)
           );
         });
+        setBlockNotifyClients(false);
         notify(
           "success",
-          `Se bloquearon ${res.added.length} día(s) completo(s).`
+          `Se bloquearon ${res.added.length} día(s) completo(s).${formatBroadcastSummary(
+            res.notificationStats
+          )}`
         );
       } else {
         const res = await addBlockedTimeRangeAction(
           blockStart,
           blockTimeStart,
           blockTimeEnd,
-          blockReason
+          blockReason,
+          blockShowReason,
+          blockNotifyClients
         );
         if (!res.ok) {
           notify("error", res.error);
@@ -636,14 +708,100 @@ export function AdminDashboard({
             a.blocked_date.localeCompare(b.blocked_date)
           )
         );
+        setBlockNotifyClients(false);
         notify(
           "success",
           `Horario ${formatTime12h(res.added.start_time!)} – ${formatTime12h(
             res.added.end_time!
-          )} bloqueado para el ${res.added.blocked_date}.`
+          )} bloqueado para el ${res.added.blocked_date}.${formatBroadcastSummary(
+            res.notificationStats
+          )}`
         );
       }
     });
+  }
+
+  function openEditBlock(item: BlockedDate) {
+    setEditingBlockId(item.id);
+    setEditBlockDate(item.blocked_date);
+    if (item.start_time && item.end_time) {
+      setEditBlockType("time_range");
+      setEditBlockTimeStart(item.start_time.slice(0, 5));
+      setEditBlockTimeEnd(item.end_time.slice(0, 5));
+    } else {
+      setEditBlockType("full_day");
+      setEditBlockTimeStart("12:00");
+      setEditBlockTimeEnd("14:00");
+    }
+    setEditBlockReason(item.reason);
+    setEditBlockShowReason(Boolean(item.show_reason_to_client));
+    setEditBlockNotifyClients(false);
+  }
+
+  function cancelEditBlock() {
+    setEditingBlockId(null);
+  }
+
+  function handleSaveEditBlock(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingBlockId) return;
+    startTransition(async () => {
+      const res = await updateBlockedDateAction({
+        id: editingBlockId,
+        blocked_date: editBlockDate,
+        block_type: editBlockType,
+        start_time: editBlockType === "time_range" ? editBlockTimeStart : null,
+        end_time: editBlockType === "time_range" ? editBlockTimeEnd : null,
+        reason: editBlockReason,
+        show_reason_to_client: editBlockShowReason,
+        notify_clients: editBlockNotifyClients,
+      });
+
+      if (!res.ok) {
+        notify("error", res.error);
+        return;
+      }
+
+      setBlockedDates((prev) =>
+        prev
+          .map((b) => (b.id === res.updated.id ? res.updated : b))
+          .sort((a, b) => a.blocked_date.localeCompare(b.blocked_date))
+      );
+      setEditingBlockId(null);
+      notify(
+        "success",
+        `Bloqueo actualizado correctamente.${formatBroadcastSummary(
+          res.notificationStats
+        )}`
+      );
+    });
+  }
+
+  async function handleNotifyClientsForBlock(item: BlockedDate) {
+    const confirmed = window.confirm(
+      `¿Enviar un correo a todas tus clientas registradas avisando sobre el bloqueo del ${formatDateSpanish(
+        item.blocked_date
+      )}?${
+        item.show_reason_to_client
+          ? ` (Incluirá el motivo: "${item.reason}")`
+          : " (El motivo es privado y NO se incluirá en el correo)"
+      }`
+    );
+    if (!confirmed) return;
+
+    setNotifyingBlockId(item.id);
+    const res = await notifyClientsAboutBlockAction(item.id);
+    if (!res.ok) {
+      notify("error", res.error);
+    } else if (res.notificationStats.total === 0) {
+      notify("error", "No hay clientas registradas con correo para notificar.");
+    } else {
+      notify(
+        "success",
+        `Aviso enviado a ${res.notificationStats.sent} de ${res.notificationStats.total} clienta(s) registrada(s).`
+      );
+    }
+    setNotifyingBlockId(null);
   }
 
   function handleRemoveBlockedDate(id: string) {
@@ -654,6 +812,7 @@ export function AdminDashboard({
         return;
       }
       setBlockedDates((prev) => prev.filter((b) => b.id !== id));
+      if (editingBlockId === id) setEditingBlockId(null);
       notify("success", "Bloqueo eliminado. El espacio vuelve a estar libre.");
     });
   }
@@ -731,8 +890,22 @@ export function AdminDashboard({
     });
   }
 
-  const mainServices = services.filter((s) => s.category === "main");
-  const addonServices = services.filter((s) => s.category === "addon");
+  const mainServices = useMemo(
+    () =>
+      sortServicesList(
+        services.filter((s) => s.category === "main"),
+        serviceSort
+      ),
+    [services, serviceSort]
+  );
+  const addonServices = useMemo(
+    () =>
+      sortServicesList(
+        services.filter((s) => s.category === "addon"),
+        serviceSort
+      ),
+    [services, serviceSort]
+  );
   const activeTabMeta =
     ADMIN_TABS.find((t) => t.id === activeTab) ?? ADMIN_TABS[0];
   const ActiveTabIcon = activeTabMeta.icon;
@@ -1433,10 +1606,17 @@ export function AdminDashboard({
                   Catálogo de Servicios
                 </h2>
                 <p className="text-xs text-muted-fg">
-                  Toca el lápiz para editar directamente sobre la tarjeta.
+                  Toca el lápiz para editar sobre la tarjeta
+                  {serviceSort === "relevance"
+                    ? " o usa las flechas para ajustar el orden de relevancia."
+                    : "."}
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <ServiceSortControl
+                  value={serviceSort}
+                  onChange={setServiceSort}
+                />
                 <button
                   type="button"
                   onClick={() => openCreateService("main")}
@@ -1462,7 +1642,7 @@ export function AdminDashboard({
               </h3>
               <div className="grid gap-3 sm:grid-cols-2">
                 {creatingCategory === "main" && renderInlineServiceEditor()}
-                {mainServices.map((service) =>
+                {mainServices.map((service, idx) =>
                   editingServiceId === service.id ? (
                     <div key={service.id}>
                       {renderInlineServiceEditor(service)}
@@ -1474,7 +1654,7 @@ export function AdminDashboard({
                         !service.is_active ? "opacity-60" : ""
                       }`}
                     >
-                      <div className="space-y-1">
+                      <div className="space-y-1 min-w-0">
                         <div className="flex items-center gap-2">
                           <p className="font-semibold text-sm text-fg">
                             {service.name}
@@ -1499,7 +1679,29 @@ export function AdminDashboard({
                           )}
                         </p>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {serviceSort === "relevance" && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={idx === 0 || isPending}
+                              onClick={() => handleMoveService("main", idx, -1)}
+                              title="Subir relevancia"
+                              className="rounded-lg p-1.5 text-muted-fg hover:bg-surface-muted hover:text-fg disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === mainServices.length - 1 || isPending}
+                              onClick={() => handleMoveService("main", idx, 1)}
+                              title="Bajar relevancia"
+                              className="rounded-lg p-1.5 text-muted-fg hover:bg-surface-muted hover:text-fg disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => openInlineEditService(service)}
@@ -1529,7 +1731,7 @@ export function AdminDashboard({
               </h3>
               <div className="grid gap-3 sm:grid-cols-2">
                 {creatingCategory === "addon" && renderInlineServiceEditor()}
-                {addonServices.map((service) =>
+                {addonServices.map((service, idx) =>
                   editingServiceId === service.id ? (
                     <div key={service.id}>
                       {renderInlineServiceEditor(service)}
@@ -1541,7 +1743,7 @@ export function AdminDashboard({
                         !service.is_active ? "opacity-60" : ""
                       }`}
                     >
-                      <div className="space-y-1">
+                      <div className="space-y-1 min-w-0">
                         <div className="flex items-center gap-2">
                           <p className="font-semibold text-sm text-fg">
                             {service.name}
@@ -1571,7 +1773,29 @@ export function AdminDashboard({
                           )}
                         </p>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {serviceSort === "relevance" && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={idx === 0 || isPending}
+                              onClick={() => handleMoveService("addon", idx, -1)}
+                              title="Subir relevancia"
+                              className="rounded-lg p-1.5 text-muted-fg hover:bg-surface-muted hover:text-fg disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === addonServices.length - 1 || isPending}
+                              onClick={() => handleMoveService("addon", idx, 1)}
+                              title="Bajar relevancia"
+                              className="rounded-lg p-1.5 text-muted-fg hover:bg-surface-muted hover:text-fg disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => openInlineEditService(service)}
@@ -1995,6 +2219,45 @@ export function AdminDashboard({
                   />
                 </div>
 
+                {/* Visibility & Broadcast Options */}
+                <div className="space-y-2.5 rounded-2xl border border-border/80 bg-bg/40 p-3.5 text-xs">
+                  <label className="flex items-start gap-2.5 text-fg cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={blockShowReason}
+                      onChange={(e) => setBlockShowReason(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-border accent-accent cursor-pointer"
+                    />
+                    <span>
+                      <strong className="font-semibold">
+                        Mostrar motivo a las clientas
+                      </strong>
+                      <span className="block text-[11px] text-muted-fg">
+                        Si lo dejas desmarcado, las clientas solo verán que no
+                        hay disponibilidad sin conocer el motivo.
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 border-t border-border/60 pt-2.5 text-fg cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={blockNotifyClients}
+                      onChange={(e) => setBlockNotifyClients(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-border accent-accent cursor-pointer"
+                    />
+                    <span>
+                      <strong className="font-semibold">
+                        Notificar por correo a todas mis clientas registradas
+                      </strong>
+                      <span className="block text-[11px] text-muted-fg">
+                        Envía un aviso de cierre/horario bloqueado (solo incluye
+                        el motivo si marcaste la casilla anterior).
+                      </span>
+                    </span>
+                  </label>
+                </div>
+
                 <button
                   type="submit"
                   disabled={isPending}
@@ -2021,41 +2284,235 @@ export function AdminDashboard({
                   </p>
                 ) : (
                   <div className="mt-4 divide-y divide-border/70">
-                    {blockedDates.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex items-center justify-between gap-3 py-3"
-                      >
-                        <div className="space-y-0.5 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="text-sm font-medium text-fg capitalize">
-                              {formatDateSpanish(item.blocked_date)}
+                    {blockedDates.map((item) =>
+                      editingBlockId === item.id ? (
+                        <form
+                          key={item.id}
+                          onSubmit={handleSaveEditBlock}
+                          className="my-2 rounded-2xl border-2 border-accent bg-bg/40 p-4 space-y-3"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-semibold uppercase tracking-wider text-accent">
+                              Editando bloqueo
                             </p>
-                            {item.start_time && item.end_time ? (
-                              <span className="rounded-full border border-accent/35 bg-accent/10 px-2.5 py-0.5 text-[11px] font-semibold text-accent">
-                                {formatTime12h(item.start_time)} –{" "}
-                                {formatTime12h(item.end_time)}
-                              </span>
-                            ) : (
-                              <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-900">
-                                Todo el día
-                              </span>
+                            <button
+                              type="button"
+                              onClick={cancelEditBlock}
+                              className="rounded-full p-1 text-muted-fg hover:bg-surface-muted cursor-pointer"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-2 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
+                            <button
+                              type="button"
+                              onClick={() => setEditBlockType("full_day")}
+                              className={`rounded-lg py-1.5 transition cursor-pointer ${
+                                editBlockType === "full_day"
+                                  ? "bg-accent text-accent-fg shadow-xs"
+                                  : "text-muted-fg hover:text-fg"
+                              }`}
+                            >
+                              Todo el día
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditBlockType("time_range")}
+                              className={`rounded-lg py-1.5 transition cursor-pointer ${
+                                editBlockType === "time_range"
+                                  ? "bg-accent text-accent-fg shadow-xs"
+                                  : "text-muted-fg hover:text-fg"
+                              }`}
+                            >
+                              Rango de horas
+                            </button>
+                          </div>
+
+                          <div className="grid gap-3 sm:grid-cols-3">
+                            <div
+                              className={
+                                editBlockType === "full_day" ? "sm:col-span-3" : ""
+                              }
+                            >
+                              <label className="mb-1 block text-[11px] font-medium text-muted-fg">
+                                Fecha
+                              </label>
+                              <input
+                                type="date"
+                                required
+                                value={editBlockDate}
+                                onChange={(e) => setEditBlockDate(e.target.value)}
+                                className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
+                              />
+                            </div>
+
+                            {editBlockType === "time_range" && (
+                              <>
+                                <div>
+                                  <label className="mb-1 block text-[11px] font-medium text-muted-fg">
+                                    Inicio
+                                  </label>
+                                  <input
+                                    type="time"
+                                    required
+                                    value={editBlockTimeStart}
+                                    onChange={(e) =>
+                                      setEditBlockTimeStart(e.target.value)
+                                    }
+                                    className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="mb-1 block text-[11px] font-medium text-muted-fg">
+                                    Fin
+                                  </label>
+                                  <input
+                                    type="time"
+                                    required
+                                    value={editBlockTimeEnd}
+                                    onChange={(e) =>
+                                      setEditBlockTimeEnd(e.target.value)
+                                    }
+                                    className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
+                                  />
+                                </div>
+                              </>
                             )}
                           </div>
-                          <p className="text-xs text-muted-fg truncate">
-                            {item.blocked_date} · {item.reason}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveBlockedDate(item.id)}
-                          className="inline-flex items-center gap-1 rounded-full border border-border px-3 py-1.5 text-xs font-medium text-fg hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 transition cursor-pointer shrink-0"
+
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-muted-fg">
+                              Motivo
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={editBlockReason}
+                              onChange={(e) => setEditBlockReason(e.target.value)}
+                              className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="flex flex-col gap-2 text-xs">
+                            <label className="inline-flex items-center gap-2 text-fg cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editBlockShowReason}
+                                onChange={(e) =>
+                                  setEditBlockShowReason(e.target.checked)
+                                }
+                                className="h-4 w-4 rounded border-border accent-accent"
+                              />
+                              Mostrar motivo a las clientas
+                            </label>
+                            <label className="inline-flex items-center gap-2 text-fg cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editBlockNotifyClients}
+                                onChange={(e) =>
+                                  setEditBlockNotifyClients(e.target.checked)
+                                }
+                                className="h-4 w-4 rounded border-border accent-accent"
+                              />
+                              Notificar actualización por correo a todas mis
+                              clientas
+                            </label>
+                          </div>
+
+                          <div className="flex justify-end gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={cancelEditBlock}
+                              className="rounded-xl border border-border px-3.5 py-1.5 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={isPending}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                            >
+                              {isPending && (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              )}
+                              Guardar cambios
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <div
+                          key={item.id}
+                          className="flex flex-col gap-2.5 py-3 sm:flex-row sm:items-center sm:justify-between"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span className="hidden sm:inline">Desbloquear</span>
-                        </button>
-                      </div>
-                    ))}
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="text-sm font-medium text-fg capitalize">
+                                {formatDateSpanish(item.blocked_date)}
+                              </p>
+                              {item.start_time && item.end_time ? (
+                                <span className="rounded-full border border-accent/35 bg-accent/10 px-2.5 py-0.5 text-[11px] font-semibold text-accent">
+                                  {formatTime12h(item.start_time)} –{" "}
+                                  {formatTime12h(item.end_time)}
+                                </span>
+                              ) : (
+                                <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-900">
+                                  Todo el día
+                                </span>
+                              )}
+                              {item.show_reason_to_client ? (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-900">
+                                  <Eye className="h-3 w-3" />
+                                  Motivo visible
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-muted-fg">
+                                  <EyeOff className="h-3 w-3" />
+                                  Motivo privado
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-muted-fg truncate">
+                              {item.blocked_date} · {item.reason}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={notifyingBlockId === item.id}
+                              onClick={() => handleNotifyClientsForBlock(item)}
+                              title="Notificar a todas las clientas registradas"
+                              className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-accent hover:text-accent-fg transition disabled:opacity-50 cursor-pointer"
+                            >
+                              {notifyingBlockId === item.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Send className="h-3.5 w-3.5" />
+                              )}
+                              <span className="hidden sm:inline">Notificar</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditBlock(item)}
+                              title="Editar bloqueo"
+                              className="inline-flex items-center gap-1 rounded-full border border-border px-2.5 py-1.5 text-xs font-medium text-fg hover:bg-accent/10 hover:text-accent hover:border-accent/40 transition cursor-pointer"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                              <span className="hidden sm:inline">Editar</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveBlockedDate(item.id)}
+                              title="Desbloquear"
+                              className="inline-flex items-center gap-1 rounded-full border border-border px-2.5 py-1.5 text-xs font-medium text-fg hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 transition cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    )}
                   </div>
                 )}
               </div>

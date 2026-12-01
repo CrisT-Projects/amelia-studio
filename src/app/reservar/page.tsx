@@ -44,13 +44,20 @@ export default async function ReservarPage({
       .order("start_time", { ascending: false }),
   ]);
 
+  const sanitizedBlockedDates = ((blockedRes.data ?? []) as BlockedDate[]).map(
+    (b) => ({
+      ...b,
+      reason: b.show_reason_to_client ? b.reason : "",
+    })
+  );
+
   return (
     <ClientBookingPanel
       profile={profile}
       settings={settings}
       initialTab={initialTab}
       initialServices={(servicesRes.data ?? []) as Service[]}
-      initialBlockedDates={(blockedRes.data ?? []) as BlockedDate[]}
+      initialBlockedDates={sanitizedBlockedDates}
       initialAppointments={(appointmentsRes.data ?? []) as Appointment[]}
     />
   );
