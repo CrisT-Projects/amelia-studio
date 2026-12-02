@@ -1080,8 +1080,7 @@ export function ClientBookingPanel({
                   ({formatTime12h(editingAppointment.start_time)})
                 </p>
                 <p className="opacity-90">
-                  Aplican las mismas reglas de antelación. Al guardar los
-                  cambios, tu reserva volverá a estado{" "}
+                  Al guardar los cambios, tu reserva volverá a estado{" "}
                   <strong>Pendiente por confirmar</strong> y se enviará
                   nuevamente al estudio para confirmación.
                 </p>
