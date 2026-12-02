@@ -1457,6 +1457,11 @@ export function AdminDashboard({
                 onStatusChange={handleStatusChange}
                 onReschedule={openRescheduleModal}
                 onDeleteCancelled={handleDeleteCancelledAppointment}
+                onOpenDayList={(isoDate) => {
+                  setAgendaDisplay("list");
+                  setSelectedCalAppt(null);
+                  loadListAgenda(isoDate, "day");
+                }}
               />
             ) : (
               <>

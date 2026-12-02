@@ -50,6 +50,7 @@ interface AdminAgendaCalendarProps {
   onStatusChange: (appointmentId: string, status: AppointmentStatus) => void;
   onReschedule: (appt: Appointment) => void;
   onDeleteCancelled?: (appointmentId: string) => void;
+  onOpenDayList?: (isoDate: string) => void;
 }
 
 const ALL_STATUSES: AppointmentStatus[] = [
@@ -201,6 +202,7 @@ export function AdminAgendaCalendar({
   onStatusChange,
   onReschedule,
   onDeleteCancelled,
+  onOpenDayList,
 }: AdminAgendaCalendarProps) {
   const today = getLocalTodayISO();
   const [activeStatuses, setActiveStatuses] =
@@ -648,13 +650,16 @@ export function AdminAgendaCalendar({
                   <button
                     type="button"
                     onClick={() => {
-                      onNavigate(effectiveWeekDate);
-                      onGranularityChange("day");
+                      if (onOpenDayList) {
+                        onOpenDayList(effectiveWeekDate);
+                      } else {
+                        onNavigate(effectiveWeekDate);
+                      }
                     }}
                     className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-border bg-bg/60 px-2.5 py-1.5 text-[11px] font-medium text-fg hover:bg-surface-muted cursor-pointer"
                   >
                     <CalendarDays className="h-3.5 w-3.5 text-accent" />
-                    Ver horas
+                    Ver en lista
                   </button>
                 </div>
 
@@ -753,9 +758,13 @@ export function AdminAgendaCalendar({
                         <button
                           type="button"
                           onClick={() => {
-                            onNavigate(iso);
-                            onGranularityChange("day");
+                            if (onOpenDayList) {
+                              onOpenDayList(iso);
+                            } else {
+                              onNavigate(iso);
+                            }
                           }}
+                          title="Gestionar este día en vista lista"
                           className={`border-b border-border/70 px-1 py-2.5 text-center transition hover:bg-accent/10 cursor-pointer ${
                             isToday ? "bg-accent/12" : ""
                           }`}
@@ -854,7 +863,13 @@ export function AdminAgendaCalendar({
                     return (
                       <div
                         key={iso}
-                        onClick={() => setSelectedMonthDate(iso)}
+                        onClick={() => {
+                          if (onOpenDayList) {
+                            onOpenDayList(iso);
+                          } else {
+                            setSelectedMonthDate(iso);
+                          }
+                        }}
                         className={`min-w-0 min-h-[56px] p-1 sm:min-h-[96px] sm:p-1.5 lg:min-h-[106px] lg:p-2 transition cursor-pointer ${
                           isSelectedDay
                             ? "bg-accent/10 ring-2 ring-inset ring-accent/70 sm:ring-1"
@@ -871,12 +886,13 @@ export function AdminAgendaCalendar({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setSelectedMonthDate(iso);
-                              if (window.innerWidth >= 640) {
-                                onNavigate(iso);
-                                onGranularityChange("day");
+                              if (onOpenDayList) {
+                                onOpenDayList(iso);
+                              } else {
+                                setSelectedMonthDate(iso);
                               }
                             }}
+                            title="Gestionar este día en vista lista"
                             className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] sm:text-xs font-semibold transition cursor-pointer ${
                               isToday
                                 ? "bg-accent text-accent-fg"
@@ -947,8 +963,11 @@ export function AdminAgendaCalendar({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onNavigate(iso);
-                                onGranularityChange("day");
+                                if (onOpenDayList) {
+                                  onOpenDayList(iso);
+                                } else {
+                                  onNavigate(iso);
+                                }
                               }}
                               className="block w-full text-left text-[10px] font-semibold text-accent hover:underline cursor-pointer"
                             >
@@ -976,13 +995,16 @@ export function AdminAgendaCalendar({
                   <button
                     type="button"
                     onClick={() => {
-                      onNavigate(effectiveMonthDate);
-                      onGranularityChange("day");
+                      if (onOpenDayList) {
+                        onOpenDayList(effectiveMonthDate);
+                      } else {
+                        onNavigate(effectiveMonthDate);
+                      }
                     }}
                     className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-border bg-bg/60 px-2.5 py-1.5 text-[11px] font-medium text-fg hover:bg-surface-muted cursor-pointer"
                   >
                     <CalendarDays className="h-3.5 w-3.5 text-accent" />
-                    Ver horas
+                    Ver en lista
                   </button>
                 </div>
 
