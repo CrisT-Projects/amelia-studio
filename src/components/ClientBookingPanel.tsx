@@ -31,7 +31,7 @@ import {
   formatDateSpanish,
   formatTime12h,
   formatWorkingDaysSummary,
-  getLocalTodayISO,
+  getNowInTimezone,
   isWorkingDay,
 } from "@/lib/availability";
 import { formatCurrency, formatDuration } from "@/lib/themes";
@@ -122,13 +122,29 @@ export function ClientBookingPanel({
     [services, sortMode]
   );
 
+  const studioTimezone = settings.studio_timezone || "America/Bogota";
+  const todayISO = getNowInTimezone(studioTimezone).isoDate;
+  const minNoticeHours = Math.max(
+    0,
+    Number(settings.min_booking_notice_hours ?? 2)
+  );
+  const maxAdvanceDays = Math.max(
+    1,
+    Number(settings.max_booking_advance_days ?? 30)
+  );
+  const minSelectableDateISO = addDaysToISO(
+    todayISO,
+    Math.floor(minNoticeHours / 24)
+  );
+  const maxDateISO = addDaysToISO(todayISO, maxAdvanceDays);
+
   const [mainQuantities, setMainQuantities] = useState<Record<string, number>>(
     () => (mainServices[0] ? { [mainServices[0].id]: 1 } : {})
   );
   const [addonQuantities, setAddonQuantities] = useState<
     Record<string, number>
   >({});
-  const [selectedDate, setSelectedDate] = useState<string>(getLocalTodayISO());
+  const [selectedDate, setSelectedDate] = useState<string>(minSelectableDateISO);
   const [busySlots, setBusySlots] = useState<BusySlot[]>([]);
   const [loadingSlots, setLoadingSlots] = useState<boolean>(false);
   const [selectedStartTime, setSelectedStartTime] = useState<string>("");
@@ -162,19 +178,6 @@ export function ClientBookingPanel({
   } | null>(null);
   const [isPending, startTransition] = useTransition();
   const [cancellingId, setCancellingId] = useState<string | null>(null);
-
-  const todayISO = getLocalTodayISO();
-  const minNoticeHours = Math.max(
-    0,
-    Number(settings.min_booking_notice_hours ?? 2)
-  );
-  const maxAdvanceDays = Math.max(
-    1,
-    Number(settings.max_booking_advance_days ?? 30)
-  );
-  const maxDateISO = isAdminUser
-    ? undefined
-    : addDaysToISO(todayISO, maxAdvanceDays);
 
   // Close mobile dropdown on outside click
   useEffect(() => {
@@ -293,9 +296,8 @@ export function ClientBookingPanel({
   );
 
   const isBeyondMaxAdvance = useMemo(() => {
-    if (isAdminUser || !maxDateISO) return false;
     return selectedDate > maxDateISO;
-  }, [isAdminUser, maxDateISO, selectedDate]);
+  }, [maxDateISO, selectedDate]);
 
   const selectedMainList = useMemo(() => {
     return mainServices
@@ -480,7 +482,8 @@ export function ClientBookingPanel({
       isBlockedDate: Boolean(fullDayBlockedRecord),
       minNoticeHours,
       maxAdvanceDays,
-      bypassNoticeLimits: isAdminUser,
+      bypassNoticeLimits: false,
+      timezone: studioTimezone,
     });
   }, [
     selectedDate,
@@ -494,7 +497,7 @@ export function ClientBookingPanel({
     fullDayBlockedRecord,
     minNoticeHours,
     maxAdvanceDays,
-    isAdminUser,
+    studioTimezone,
   ]);
 
   const selectedSlotObj = useMemo(
@@ -533,7 +536,7 @@ export function ClientBookingPanel({
     setMainQuantities(sel.mainMap);
     setAddonQuantities(sel.addonMap);
     setNotes(sel.notes);
-    setSelectedDate(todayISO);
+    setSelectedDate(minSelectableDateISO);
     setSelectedStartTime("");
     setSelectionBanner(
       `Selección cargada (${sel.title}) · Elige tu fecha y horario disponible.`
@@ -608,7 +611,9 @@ export function ClientBookingPanel({
     setAddonQuantities(restoredAddons);
     setNotes(appt.notes ?? "");
     setSelectedDate(
-      appt.appointment_date >= todayISO ? appt.appointment_date : todayISO
+      appt.appointment_date >= minSelectableDateISO
+        ? appt.appointment_date
+        : minSelectableDateISO
     );
     setSelectedStartTime("");
     setPromoCodeInput(appt.promo_code ?? "");
@@ -659,7 +664,7 @@ export function ClientBookingPanel({
     setMainQuantities(restoredMain);
     setAddonQuantities(restoredAddons);
     setNotes(appt.notes ?? "");
-    setSelectedDate(todayISO);
+    setSelectedDate(minSelectableDateISO);
     setSelectedStartTime("");
     setSelectionBanner(
       `Reagendando ${appt.main_service_name} · Elige tu nueva fecha y horario disponible.`
@@ -1408,16 +1413,12 @@ export function ClientBookingPanel({
                           </strong>
                         </>
                       )}
-                      {!isAdminUser && (
-                        <>
-                          {" "}
-                          · Antelación:{" "}
-                          {minNoticeHours > 0
-                            ? `mín. ${minNoticeHours} h`
-                            : "inmediata"}{" "}
-                          / máx. {maxAdvanceDays} d
-                        </>
-                      )}
+                      {" "}
+                      · Antelación:{" "}
+                      {minNoticeHours > 0
+                        ? `mín. ${minNoticeHours} h`
+                        : "inmediata"}{" "}
+                      / máx. {maxAdvanceDays} d
                     </p>
                   </div>
 
@@ -1426,13 +1427,17 @@ export function ClientBookingPanel({
                       <Calendar className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-fg" />
                       <input
                         type="date"
-                        min={todayISO}
+                        min={minSelectableDateISO}
                         max={maxDateISO}
                         value={selectedDate}
                         onChange={(e) => {
                           const next = e.target.value;
                           if (!next) return;
-                          setSelectedDate(next < todayISO ? todayISO : next);
+                          setSelectedDate(
+                            next < minSelectableDateISO
+                              ? minSelectableDateISO
+                              : next
+                          );
                         }}
                         className="w-full rounded-xl border border-border bg-bg/50 py-2.5 pl-9 pr-3 text-sm font-medium text-fg focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
                       />
@@ -1519,7 +1524,7 @@ export function ClientBookingPanel({
                       No hay bloques libres continuos de{" "}
                       <strong>{formatDuration(totalDuration)}</strong> para esta
                       fecha
-                      {!isAdminUser && minNoticeHours > 0
+                      {minNoticeHours > 0
                         ? ` (recuerda que se requiere mínimo ${minNoticeHours} h de antelación)`
                         : ""}
                       . Prueba otro día.

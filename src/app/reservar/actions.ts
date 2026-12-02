@@ -335,40 +335,40 @@ export async function createAppointmentAction(
     const normalizedStart = minutesToTime(startMin);
     const normalizedEnd = minutesToTime(endMin);
 
-    if (profile.role !== "admin") {
-      const minHours = Math.max(
-        0,
-        Number(settings.min_booking_notice_hours ?? 2)
-      );
-      const maxDays = Math.max(
-        1,
-        Number(settings.max_booking_advance_days ?? 30)
-      );
+    // Always enforce min/max advance notice window on the client booking panel (/reservar).
+    // Admins book without notice limits via the dedicated "+ Nueva cita" modal in /admin.
+    const minHours = Math.max(
+      0,
+      Number(settings.min_booking_notice_hours ?? 2)
+    );
+    const maxDays = Math.max(
+      1,
+      Number(settings.max_booking_advance_days ?? 30)
+    );
 
-      const hoursUntil = getHoursUntilSlot(
-        input.appointmentDate,
-        normalizedStart,
-        tz
-      );
-      if (hoursUntil < minHours) {
-        return {
-          ok: false,
-          error:
-            minHours === 0
-              ? "No es posible agendar en un horario que ya pasó."
-              : `Las citas deben agendarse con al menos ${minHours} ${
-                  minHours === 1 ? "hora" : "horas"
-                } de antelación.`,
-        };
-      }
+    const hoursUntil = getHoursUntilSlot(
+      input.appointmentDate,
+      normalizedStart,
+      tz
+    );
+    if (hoursUntil < minHours) {
+      return {
+        ok: false,
+        error:
+          minHours === 0
+            ? "No es posible agendar en un horario que ya pasó."
+            : `Las citas deben agendarse con al menos ${minHours} ${
+                minHours === 1 ? "hora" : "horas"
+              } de antelación.`,
+      };
+    }
 
-      const maxAllowedDate = addDaysToISO(todayISO, maxDays);
-      if (input.appointmentDate > maxAllowedDate) {
-        return {
-          ok: false,
-          error: `Solo se permite agendar hasta con ${maxDays} días de anticipación.`,
-        };
-      }
+    const maxAllowedDate = addDaysToISO(todayISO, maxDays);
+    if (input.appointmentDate > maxAllowedDate) {
+      return {
+        ok: false,
+        error: `Solo se permite agendar hasta con ${maxDays} días de anticipación.`,
+      };
     }
 
     const { data: inserted, error: insertError } = await supabase
@@ -636,41 +636,39 @@ export async function updateOwnAppointmentAction(
     const normalizedStart = minutesToTime(startMin);
     const normalizedEnd = minutesToTime(endMin);
 
-    // Same min/max advance notice restrictions as new bookings for clients
-    if (profile.role !== "admin") {
-      const minHours = Math.max(
-        0,
-        Number(settings.min_booking_notice_hours ?? 2)
-      );
-      const maxDays = Math.max(
-        1,
-        Number(settings.max_booking_advance_days ?? 30)
-      );
+    // Same min/max advance notice restrictions as new bookings on /reservar
+    const minHours = Math.max(
+      0,
+      Number(settings.min_booking_notice_hours ?? 2)
+    );
+    const maxDays = Math.max(
+      1,
+      Number(settings.max_booking_advance_days ?? 30)
+    );
 
-      const hoursUntil = getHoursUntilSlot(
-        input.appointmentDate,
-        normalizedStart,
-        tz
-      );
-      if (hoursUntil < minHours) {
-        return {
-          ok: false,
-          error:
-            minHours === 0
-              ? "No es posible modificar a un horario que ya pasó."
-              : `Las citas modificadas deben tener al menos ${minHours} ${
-                  minHours === 1 ? "hora" : "horas"
-                } de antelación.`,
-        };
-      }
+    const hoursUntil = getHoursUntilSlot(
+      input.appointmentDate,
+      normalizedStart,
+      tz
+    );
+    if (hoursUntil < minHours) {
+      return {
+        ok: false,
+        error:
+          minHours === 0
+            ? "No es posible modificar a un horario que ya pasó."
+            : `Las citas modificadas deben tener al menos ${minHours} ${
+                minHours === 1 ? "hora" : "horas"
+              } de antelación.`,
+      };
+    }
 
-      const maxAllowedDate = addDaysToISO(todayISO, maxDays);
-      if (input.appointmentDate > maxAllowedDate) {
-        return {
-          ok: false,
-          error: `Solo se permite programar hasta con ${maxDays} días de anticipación.`,
-        };
-      }
+    const maxAllowedDate = addDaysToISO(todayISO, maxDays);
+    if (input.appointmentDate > maxAllowedDate) {
+      return {
+        ok: false,
+        error: `Solo se permite programar hasta con ${maxDays} días de anticipación.`,
+      };
     }
 
     const cleanNotes = (input.notes ?? "").trim().slice(0, 500);

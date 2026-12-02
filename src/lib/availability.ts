@@ -163,7 +163,7 @@ export function computeAvailableSlots(params: {
   minNoticeHours?: number;
   maxAdvanceDays?: number;
   bypassNoticeLimits?: boolean;
-  nowDate?: Date;
+  timezone?: string;
 }): TimeSlotOption[] {
   const {
     selectedDate,
@@ -178,7 +178,7 @@ export function computeAvailableSlots(params: {
     minNoticeHours = 2,
     maxAdvanceDays = 30,
     bypassNoticeLimits = false,
-    nowDate = new Date(),
+    timezone = "America/Bogota",
   } = params;
 
   if (
@@ -189,9 +189,10 @@ export function computeAvailableSlots(params: {
     return [];
   }
 
-  const todayIso = formatDateToISO(nowDate);
+  const nowTz = getNowInTimezone(timezone);
+  const todayIso = nowTz.isoDate;
 
-  // Enforce max advance days for clients (admin bypasses)
+  // Enforce min/max advance date bounds (admin modal bypasses)
   if (!bypassNoticeLimits) {
     if (selectedDate < todayIso) {
       return [];
@@ -211,11 +212,7 @@ export function computeAvailableSlots(params: {
     end: timeToMinutes(slot.end_time),
   }));
 
-  const [sy, sm, sd] = selectedDate.split("-").map(Number);
-  const minAllowedMs = bypassNoticeLimits
-    ? 0
-    : nowDate.getTime() + Math.max(0, minNoticeHours) * 3_600_000;
-
+  const requiredNoticeHours = Math.max(0, Number(minNoticeHours) || 0);
   const available: TimeSlotOption[] = [];
 
   for (
@@ -223,17 +220,11 @@ export function computeAvailableSlots(params: {
     candidateStart + totalDurationMinutes <= workEnd;
     candidateStart += step
   ) {
+    const startTime = minutesToTime(candidateStart);
+
     if (!bypassNoticeLimits) {
-      const slotDate = new Date(
-        sy,
-        (sm || 1) - 1,
-        sd || 1,
-        Math.floor(candidateStart / 60),
-        candidateStart % 60,
-        0,
-        0
-      );
-      if (slotDate.getTime() < minAllowedMs) {
+      const hoursUntil = getHoursUntilSlot(selectedDate, startTime, timezone);
+      if (hoursUntil < requiredNoticeHours) {
         continue;
       }
     }
@@ -245,7 +236,6 @@ export function computeAvailableSlots(params: {
     );
 
     if (!overlaps) {
-      const startTime = minutesToTime(candidateStart);
       const endTime = minutesToTime(candidateEnd);
       available.push({
         startTime,
