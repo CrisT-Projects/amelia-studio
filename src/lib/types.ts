@@ -13,6 +13,31 @@ export type ThemePresetId =
   | "espresso-cream"
   | "noir-luxe";
 
+export type SeasonalThemeId =
+  | "none"
+  | "christmas"
+  | "valentine"
+  | "spring"
+  | "mothers_day"
+  | "halloween"
+  | "new_year";
+
+export interface CustomThemePreset {
+  id: string;
+  name: string;
+  background: string;
+  primary: string;
+  accent: string;
+}
+
+export interface GlobalAgendaStats {
+  total: number;
+  pending: number;
+  confirmed: number;
+  completed: number;
+  completedRevenue: number;
+}
+
 export interface Profile {
   id: string;
   email: string;
@@ -77,6 +102,9 @@ export interface SiteSettings {
   min_booking_notice_hours: number;
   max_booking_advance_days: number;
   service_sort_mode?: ServiceSortMode;
+  saved_custom_themes?: CustomThemePreset[];
+  seasonal_theme?: SeasonalThemeId;
+  seasonal_banner_text?: string;
   updated_at: string;
 }
 

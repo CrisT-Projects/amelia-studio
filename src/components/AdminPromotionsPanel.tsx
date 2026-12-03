@@ -107,13 +107,46 @@ export function AdminPromotionsPanel({
     setCode(`${prefix}${suffix}`);
   }
 
+  const isPromoDirty = (() => {
+    if (!editingPromoId) {
+      return (
+        code.trim().length > 0 &&
+        title.trim().length > 0 &&
+        discountValue.trim().length > 0
+      );
+    }
+    const orig = promotions.find((p) => p.id === editingPromoId);
+    if (!orig) return false;
+    return (
+      code !== orig.code ||
+      title !== orig.title ||
+      description !== orig.description ||
+      discountType !== orig.discount_type ||
+      discountValue !== String(Number(orig.discount_value)) ||
+      isBirthdayPromo !== Boolean(orig.is_birthday_promo) ||
+      isActive !== Boolean(orig.is_active) ||
+      validFrom !== (orig.valid_from ?? "") ||
+      validUntil !== (orig.valid_until ?? "") ||
+      maxUses !== (orig.max_uses ? String(orig.max_uses) : "")
+    );
+  })();
+
   function handleSavePromo(e: React.FormEvent) {
     e.preventDefault();
+    if (!isPromoDirty) return;
+
     const numericVal = Number(discountValue);
     if (!discountValue.trim() || !Number.isFinite(numericVal) || numericVal <= 0) {
       onNotify("error", "Ingresa un valor de descuento mayor a 0.");
       return;
     }
+
+    const confirmed = window.confirm(
+      editingPromoId
+        ? `¿Confirmas que deseas guardar los cambios en el bono "${code.trim()}"?`
+        : `¿Confirmas que deseas crear y guardar el bono "${code.trim()}"?`
+    );
+    if (!confirmed) return;
 
     startTransition(async () => {
       const res = await upsertPromotionAction({
@@ -466,18 +499,26 @@ export function AdminPromotionsPanel({
               </label>
             </div>
 
-            <button
-              type="submit"
-              disabled={isPending}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
-            >
-              {isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Plus className="h-4 w-4" />
-              )}
-              {editingPromoId ? "Guardar cambios del bono" : "Guardar bono"}
-            </button>
+            {isPromoDirty ? (
+              <button
+                type="submit"
+                disabled={isPending}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                {isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Plus className="h-4 w-4" />
+                )}
+                {editingPromoId ? "Guardar cambios del bono" : "Guardar bono"}
+              </button>
+            ) : (
+              <p className="rounded-xl border border-dashed border-border py-2.5 text-center text-[11px] text-muted-fg">
+                {editingPromoId
+                  ? "Sin cambios pendientes en este bono"
+                  : "Completa código, nombre y valor para guardar"}
+              </p>
+            )}
           </form>
 
           {/* Configured Promotions List */}

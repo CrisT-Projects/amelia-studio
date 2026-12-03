@@ -131,7 +131,7 @@ export function AdminBookingModal({
     } else {
       setClientName("");
       setClientEmail("");
-      setMainQty(mainServices[0] ? { [mainServices[0].id]: 1 } : {});
+      setMainQty({});
       setAddonQty({});
       setSelectedDate(getLocalTodayISO());
       setNotes("");

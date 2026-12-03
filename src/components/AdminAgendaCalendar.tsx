@@ -72,29 +72,30 @@ const STATUS_META: Record<
   pending: {
     label: "Pendiente",
     dotClass: "bg-amber-500",
-    pillClass: "border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100",
-    activeFilterClass: "border-amber-400 bg-amber-50 text-amber-950 shadow-2xs",
+    pillClass: "border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100",
+    activeFilterClass: "border-amber-500 bg-amber-100 text-amber-950 shadow-2xs",
   },
   confirmed: {
     label: "Confirmada",
-    dotClass: "bg-emerald-500",
+    dotClass: "bg-emerald-600",
     pillClass:
-      "border-emerald-300 bg-emerald-50 text-emerald-950 hover:bg-emerald-100",
+      "border-emerald-500 bg-emerald-100 text-emerald-950 font-semibold hover:bg-emerald-200/80",
     activeFilterClass:
-      "border-emerald-400 bg-emerald-50 text-emerald-950 shadow-2xs",
+      "border-emerald-700 bg-emerald-600 text-white shadow-2xs",
   },
   completed: {
     label: "Completada",
-    dotClass: "bg-sky-500",
-    pillClass: "border-sky-300 bg-sky-50 text-sky-950 hover:bg-sky-100",
-    activeFilterClass: "border-sky-400 bg-sky-50 text-sky-950 shadow-2xs",
+    dotClass: "bg-blue-700",
+    pillClass:
+      "border-blue-500 bg-blue-100 text-blue-950 font-semibold hover:bg-blue-200/80",
+    activeFilterClass: "border-blue-800 bg-blue-700 text-white shadow-2xs",
   },
   cancelled: {
     label: "Cancelada",
-    dotClass: "bg-rose-400",
+    dotClass: "bg-rose-500",
     pillClass:
-      "border-rose-200 bg-rose-50/75 text-rose-800 line-through opacity-75 hover:opacity-100",
-    activeFilterClass: "border-rose-300 bg-rose-50 text-rose-900 shadow-2xs",
+      "border-rose-300 bg-rose-50/85 text-rose-900 line-through opacity-80 hover:opacity-100",
+    activeFilterClass: "border-rose-400 bg-rose-100 text-rose-950 shadow-2xs",
   },
 };
 
@@ -1145,7 +1146,7 @@ export function AdminAgendaCalendar({
                   onClick={() =>
                     onStatusChange(selectedAppointment.id, "confirmed")
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900 hover:bg-emerald-100 disabled:opacity-40 transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-40 transition cursor-pointer"
                 >
                   <Check className="h-3.5 w-3.5" />
                   Confirmar
@@ -1159,11 +1160,49 @@ export function AdminAgendaCalendar({
                   onClick={() =>
                     onStatusChange(selectedAppointment.id, "completed")
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-40 transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-3 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-blue-800 disabled:opacity-40 transition cursor-pointer"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   Completar
                 </button>
+              )}
+
+              {selectedAppointment.status === "completed" && (
+                <div className="inline-flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-muted-fg">
+                    Cambiar estado:
+                  </span>
+                  <button
+                    type="button"
+                    disabled={updatingApptId === selectedAppointment.id}
+                    onClick={() =>
+                      onStatusChange(selectedAppointment.id, "confirmed")
+                    }
+                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-600 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-600 hover:text-white disabled:opacity-40 transition cursor-pointer"
+                  >
+                    Confirmada
+                  </button>
+                  <button
+                    type="button"
+                    disabled={updatingApptId === selectedAppointment.id}
+                    onClick={() =>
+                      onStatusChange(selectedAppointment.id, "pending")
+                    }
+                    className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-200 disabled:opacity-40 transition cursor-pointer"
+                  >
+                    Pendiente
+                  </button>
+                  <button
+                    type="button"
+                    disabled={updatingApptId === selectedAppointment.id}
+                    onClick={() =>
+                      onStatusChange(selectedAppointment.id, "cancelled")
+                    }
+                    className="inline-flex items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-900 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
+                  >
+                    Cancelada
+                  </button>
+                </div>
               )}
 
               {(selectedAppointment.status === "pending" ||

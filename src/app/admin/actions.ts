@@ -25,8 +25,11 @@ import type {
   AppointmentAddon,
   AppointmentStatus,
   BlockedDate,
+  CustomThemePreset,
   DiscountType,
+  GlobalAgendaStats,
   Promotion,
+  SeasonalThemeId,
   Service,
   ServiceCategory,
   ServiceSortMode,
@@ -99,6 +102,91 @@ export async function getAppointmentsInRangeAction(
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Error cargando calendario.",
+    };
+  }
+}
+
+export async function getGlobalAgendaStatsAction(): Promise<
+  { ok: true; stats: GlobalAgendaStats } | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const { data, error } = await supabase
+      .from("appointments")
+      .select("status, total_price");
+
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+
+    const rows = (data ?? []) as {
+      status: AppointmentStatus;
+      total_price: number;
+    }[];
+
+    let total = 0;
+    let pending = 0;
+    let confirmed = 0;
+    let completed = 0;
+    let completedRevenue = 0;
+
+    for (const row of rows) {
+      total += 1;
+      if (row.status === "pending") pending += 1;
+      else if (row.status === "confirmed") confirmed += 1;
+      else if (row.status === "completed") {
+        completed += 1;
+        completedRevenue += Number(row.total_price) || 0;
+      }
+    }
+
+    return {
+      ok: true,
+      stats: { total, pending, confirmed, completed, completedRevenue },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error cargando resumen global.",
+    };
+  }
+}
+
+export async function getAppointmentsByStatusAction(
+  status: "all" | AppointmentStatus
+): Promise<
+  { ok: true; appointments: Appointment[] } | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    let query = supabase
+      .from("appointments")
+      .select("*")
+      .order("appointment_date", { ascending: false })
+      .order("start_time", { ascending: true })
+      .limit(300);
+
+    if (status !== "all") {
+      query = query.eq("status", status);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+
+    return { ok: true, appointments: (data ?? []) as Appointment[] };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Error filtrando citas.",
     };
   }
 }
@@ -1279,6 +1367,9 @@ export interface UpdateSiteSettingsInput {
   custom_primary: string | null;
   custom_accent: string | null;
   custom_background: string | null;
+  saved_custom_themes?: CustomThemePreset[];
+  seasonal_theme?: SeasonalThemeId;
+  seasonal_banner_text?: string;
   currency_code: string;
   currency_locale: string;
   notification_email: string;
@@ -1294,7 +1385,33 @@ export async function updateSiteSettingsAction(
     await requireAdmin();
     const supabase = await createClient();
 
-    const payload = {
+    const validSeasons: SeasonalThemeId[] = [
+      "none",
+      "christmas",
+      "valentine",
+      "spring",
+      "mothers_day",
+      "halloween",
+      "new_year",
+    ];
+    const safeSeason: SeasonalThemeId =
+      input.seasonal_theme && validSeasons.includes(input.seasonal_theme)
+        ? input.seasonal_theme
+        : "none";
+
+    const cleanSavedThemes = Array.isArray(input.saved_custom_themes)
+      ? input.saved_custom_themes
+          .filter(
+            (t) =>
+              t &&
+              typeof t.id === "string" &&
+              typeof t.name === "string" &&
+              t.name.trim().length > 0
+          )
+          .slice(0, 20)
+      : undefined;
+
+    const payload: Record<string, unknown> = {
       brand_name: input.brand_name.trim() || "AMELIA",
       brand_tagline: input.brand_tagline.trim(),
       logo_url: input.logo_url.trim() || "/amelia-logo.jpg",
@@ -1302,6 +1419,8 @@ export async function updateSiteSettingsAction(
       custom_primary: input.custom_primary?.trim() || null,
       custom_accent: input.custom_accent?.trim() || null,
       custom_background: input.custom_background?.trim() || null,
+      seasonal_theme: safeSeason,
+      seasonal_banner_text: (input.seasonal_banner_text ?? "").trim().slice(0, 180),
       currency_code: input.currency_code || "COP",
       currency_locale: input.currency_locale || "es-CO",
       notification_email: input.notification_email.trim() || "yosisgamarra@gmail.com",
@@ -1319,6 +1438,10 @@ export async function updateSiteSettingsAction(
       updated_at: new Date().toISOString(),
     };
 
+    if (cleanSavedThemes !== undefined) {
+      payload.saved_custom_themes = cleanSavedThemes;
+    }
+
     const { data, error } = await supabase
       .from("site_settings")
       .update(payload)
@@ -1334,6 +1457,10 @@ export async function updateSiteSettingsAction(
     }
 
     revalidatePath("/", "layout");
+    revalidatePath("/");
+    revalidatePath("/login");
+    revalidatePath("/reservar");
+    revalidatePath("/admin");
     return { ok: true, settings: data as SiteSettings };
   } catch (err) {
     return {

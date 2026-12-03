@@ -139,7 +139,7 @@ export function ClientBookingPanel({
   const maxDateISO = addDaysToISO(todayISO, maxAdvanceDays);
 
   const [mainQuantities, setMainQuantities] = useState<Record<string, number>>(
-    () => (mainServices[0] ? { [mainServices[0].id]: 1 } : {})
+    {}
   );
   const [addonQuantities, setAddonQuantities] = useState<
     Record<string, number>

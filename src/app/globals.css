@@ -57,3 +57,32 @@ body {
   background: var(--border);
   border-radius: 999px;
 }
+
+@keyframes seasonal-fall {
+  0% {
+    transform: translateY(-10vh) translateX(0px) rotate(0deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.35;
+  }
+  85% {
+    opacity: 0.25;
+  }
+  100% {
+    transform: translateY(108vh) translateX(18px) rotate(180deg);
+    opacity: 0;
+  }
+}
+
+.seasonal-particle {
+  animation-name: seasonal-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seasonal-particle {
+    display: none;
+  }
+}

@@ -32,6 +32,7 @@ import {
   RotateCcw,
   Scissors,
   Send,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -47,6 +48,7 @@ import {
 } from "@/lib/availability";
 import {
   CURRENCY_OPTIONS,
+  SEASONAL_THEMES,
   THEME_PRESETS,
   formatCurrency,
   formatDuration,
@@ -72,7 +74,9 @@ import {
   deleteCancelledAppointmentAction,
   deleteServiceAction,
   getAppointmentsByDateAction,
+  getAppointmentsByStatusAction,
   getAppointmentsInRangeAction,
+  getGlobalAgendaStatsAction,
   getPromotionsAndAnnouncementsAction,
   getVisitAnalyticsAction,
   notifyClientsAboutBlockAction,
@@ -91,8 +95,11 @@ import type {
   Appointment,
   AppointmentStatus,
   BlockedDate,
+  CustomThemePreset,
+  GlobalAgendaStats,
   Profile,
   Promotion,
+  SeasonalThemeId,
   Service,
   ServiceCategory,
   ServiceSortMode,
@@ -151,6 +158,7 @@ interface AdminDashboardProps {
   initialAppointments: Appointment[];
   initialServices: Service[];
   initialBlockedDates: BlockedDate[];
+  initialGlobalStats: GlobalAgendaStats;
 }
 
 export function AdminDashboard({
@@ -160,6 +168,7 @@ export function AdminDashboard({
   initialAppointments,
   initialServices,
   initialBlockedDates,
+  initialGlobalStats,
 }: AdminDashboardProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<AdminTab>("agenda");
@@ -175,7 +184,16 @@ export function AdminDashboard({
   const [calendarGranularity, setCalendarGranularity] =
     useState<CalendarGranularity>("week");
   const [selectedDate, setSelectedDate] = useState<string>(initialDate);
-  const [listMode, setListMode] = useState<"day" | "upcoming">("day");
+  const [listMode, setListMode] = useState<
+    | "day"
+    | "upcoming"
+    | "status_all"
+    | "status_pending"
+    | "status_confirmed"
+    | "status_completed"
+  >("day");
+  const [globalStats, setGlobalStats] =
+    useState<GlobalAgendaStats>(initialGlobalStats);
   const [appointments, setAppointments] = useState<Appointment[]>(initialAppointments);
   const [calendarAppointments, setCalendarAppointments] = useState<Appointment[]>(
     initialAppointments
@@ -287,6 +305,18 @@ export function AdminDashboard({
     initialSettings.custom_accent ?? ""
   );
   const [customBg, setCustomBg] = useState(initialSettings.custom_background ?? "");
+  const [savedCustomThemes, setSavedCustomThemes] = useState<CustomThemePreset[]>(
+    Array.isArray(initialSettings.saved_custom_themes)
+      ? initialSettings.saved_custom_themes
+      : []
+  );
+  const [customThemeName, setCustomThemeName] = useState("");
+  const [seasonalTheme, setSeasonalTheme] = useState<SeasonalThemeId>(
+    initialSettings.seasonal_theme ?? "none"
+  );
+  const [seasonalBannerText, setSeasonalBannerText] = useState(
+    initialSettings.seasonal_banner_text ?? ""
+  );
   const [currencyCode, setCurrencyCode] = useState(initialSettings.currency_code);
   const [currencyLocale, setCurrencyLocale] = useState(initialSettings.currency_locale);
   const [notificationEmail, setNotificationEmail] = useState(
@@ -298,10 +328,133 @@ export function AdminDashboard({
     type: "success" | "error";
     message: string;
   } | null>(null);
+  const [confirmSaveModal, setConfirmSaveModal] = useState<{
+    title: string;
+    description: string;
+    confirmLabel?: string;
+    onConfirm: () => void;
+  } | null>(null);
   const [isPending, startTransition] = useTransition();
 
   function notify(type: "success" | "error", message: string) {
     setToast({ type, message });
+  }
+
+  function requestSaveConfirmation(
+    title: string,
+    description: string,
+    onConfirm: () => void,
+    confirmLabel = "Sí, guardar cambios"
+  ) {
+    setConfirmSaveModal({ title, description, onConfirm, confirmLabel });
+  }
+
+  // ==================== DIRTY-STATE CHECKS ====================
+  const isServiceSortDirty =
+    serviceSort !== (settings.service_sort_mode ?? "price_desc");
+
+  const isHoursDirty = useMemo(() => {
+    const savedDays = [...(settings.working_days ?? [1, 2, 3, 4, 5, 6])]
+      .sort((a, b) => a - b)
+      .join(",");
+    const currDays = [...workingDays].sort((a, b) => a - b).join(",");
+    return (
+      currDays !== savedDays ||
+      workStart !== (settings.work_start_time?.slice(0, 5) ?? "09:00") ||
+      workEnd !== (settings.work_end_time?.slice(0, 5) ?? "19:00") ||
+      slotInterval !== (settings.slot_interval_minutes ?? 30)
+    );
+  }, [workingDays, workStart, workEnd, slotInterval, settings]);
+
+  const isNoticeDirty =
+    minNoticeHours !== (settings.min_booking_notice_hours ?? 2) ||
+    maxAdvanceDays !== (settings.max_booking_advance_days ?? 60);
+
+  const isRemindersDirty =
+    reminderEnabled !== Boolean(settings.reminder_enabled) ||
+    reminderHours !== (settings.reminder_hours_before ?? 24);
+
+  const isScheduleDirty = isHoursDirty || isNoticeDirty || isRemindersDirty;
+
+  const isBrandingDirty = useMemo(() => {
+    const savedCustom = JSON.stringify(settings.saved_custom_themes ?? []);
+    const currCustom = JSON.stringify(savedCustomThemes);
+    return (
+      brandName !== settings.brand_name ||
+      brandTagline !== settings.brand_tagline ||
+      logoUrl !== settings.logo_url ||
+      themePreset !== settings.theme_preset ||
+      (customPrimary || null) !== (settings.custom_primary || null) ||
+      (customAccent || null) !== (settings.custom_accent || null) ||
+      (customBg || null) !== (settings.custom_background || null) ||
+      currencyCode !== settings.currency_code ||
+      currencyLocale !== settings.currency_locale ||
+      notificationEmail !== settings.notification_email ||
+      seasonalTheme !== (settings.seasonal_theme ?? "none") ||
+      seasonalBannerText !== (settings.seasonal_banner_text ?? "") ||
+      currCustom !== savedCustom
+    );
+  }, [
+    brandName,
+    brandTagline,
+    logoUrl,
+    themePreset,
+    customPrimary,
+    customAccent,
+    customBg,
+    currencyCode,
+    currencyLocale,
+    notificationEmail,
+    seasonalTheme,
+    seasonalBannerText,
+    savedCustomThemes,
+    settings,
+  ]);
+
+  const isBlockEditDirty = useMemo(() => {
+    if (!editingBlockId) return false;
+    const orig = blockedDates.find((b) => b.id === editingBlockId);
+    if (!orig) return false;
+    const origType = orig.start_time && orig.end_time ? "time_range" : "full_day";
+    return (
+      editBlockDate !== orig.blocked_date ||
+      editBlockType !== origType ||
+      (editBlockType === "time_range" &&
+        (editBlockTimeStart !== (orig.start_time?.slice(0, 5) ?? "") ||
+          editBlockTimeEnd !== (orig.end_time?.slice(0, 5) ?? ""))) ||
+      editBlockReason !== orig.reason ||
+      editBlockShowReason !== Boolean(orig.show_reason_to_client) ||
+      editBlockNotifyClients
+    );
+  }, [
+    editingBlockId,
+    blockedDates,
+    editBlockDate,
+    editBlockType,
+    editBlockTimeStart,
+    editBlockTimeEnd,
+    editBlockReason,
+    editBlockShowReason,
+    editBlockNotifyClients,
+  ]);
+
+  function isServiceEditorDirty(existingService?: Service): boolean {
+    if (!existingService) {
+      return (
+        svcName.trim().length > 0 &&
+        svcDuration.trim().length > 0 &&
+        svcPrice.trim().length > 0
+      );
+    }
+    return (
+      svcName !== existingService.name ||
+      svcDescription !== existingService.description ||
+      svcCategory !== existingService.category ||
+      svcDuration !== String(existingService.duration_minutes) ||
+      svcPrice !== String(Number(existingService.price)) ||
+      svcAllowQty !== existingService.allow_quantity ||
+      svcActive !== existingService.is_active
+    );
   }
 
   // Close mobile dropdowns on outside click
@@ -385,6 +538,38 @@ export function AdminDashboard({
   }
 
   // ==================== AGENDA HANDLERS ====================
+  async function refreshGlobalStats() {
+    const res = await getGlobalAgendaStatsAction();
+    if (res.ok) {
+      setGlobalStats(res.stats);
+    }
+  }
+
+  async function loadStatusFilteredList(
+    filter: "all" | "pending" | "confirmed" | "completed"
+  ) {
+    setAgendaDisplay("list");
+    setSelectedCalAppt(null);
+    setLoadingAgenda(true);
+    setListMode(
+      filter === "all"
+        ? "status_all"
+        : filter === "pending"
+        ? "status_pending"
+        : filter === "confirmed"
+        ? "status_confirmed"
+        : "status_completed"
+    );
+
+    const res = await getAppointmentsByStatusAction(filter);
+    if (res.ok) {
+      setAppointments(res.appointments);
+    } else {
+      notify("error", res.error);
+    }
+    setLoadingAgenda(false);
+  }
+
   async function loadListAgenda(
     dateOrMode: string,
     mode: "day" | "upcoming" = "day"
@@ -427,6 +612,21 @@ export function AdminDashboard({
     setAgendaDisplay(next);
     if (next === "calendar") {
       loadCalendarAgenda(calendarGranularity, selectedDate);
+    } else if (
+      listMode === "status_all" ||
+      listMode === "status_pending" ||
+      listMode === "status_confirmed" ||
+      listMode === "status_completed"
+    ) {
+      const f =
+        listMode === "status_all"
+          ? "all"
+          : listMode === "status_pending"
+          ? "pending"
+          : listMode === "status_confirmed"
+          ? "confirmed"
+          : "completed";
+      loadStatusFilteredList(f);
     } else {
       loadListAgenda(selectedDate, listMode);
     }
@@ -459,6 +659,7 @@ export function AdminDashboard({
       setSelectedCalAppt((prev) =>
         prev && prev.id === appointmentId ? res.appointment : prev
       );
+      await refreshGlobalStats();
       notify("success", "Estado de la cita actualizado correctamente.");
     } else {
       notify("error", res.error);
@@ -487,6 +688,7 @@ export function AdminDashboard({
       if (selectedCalAppt?.id === appointmentId) {
         setSelectedCalAppt(null);
       }
+      await refreshGlobalStats();
       notify("success", "Cita cancelada eliminada correctamente.");
     }
     setUpdatingApptId(null);
@@ -509,25 +711,13 @@ export function AdminDashboard({
         created.client_name
       } el ${created.appointment_date} a las ${formatTime12h(created.start_time)}.`
     );
+    refreshGlobalStats();
     if (agendaDisplay === "calendar") {
       loadCalendarAgenda(calendarGranularity, created.appointment_date);
     } else {
       loadListAgenda(created.appointment_date, "day");
     }
   }
-
-  const activeAgendaSource =
-    agendaDisplay === "calendar" ? calendarAppointments : appointments;
-
-  const agendaStats = useMemo(() => {
-    const active = activeAgendaSource.filter((a) => a.status !== "cancelled");
-    const pending = activeAgendaSource.filter((a) => a.status === "pending").length;
-    const confirmed = activeAgendaSource.filter(
-      (a) => a.status === "confirmed"
-    ).length;
-    const revenue = active.reduce((sum, a) => sum + Number(a.total_price), 0);
-    return { total: activeAgendaSource.length, pending, confirmed, revenue };
-  }, [activeAgendaSource]);
 
   // ==================== INLINE SERVICES CRUD HANDLERS ====================
   function openCreateService(category: ServiceCategory) {
@@ -561,6 +751,8 @@ export function AdminDashboard({
 
   function handleSaveService(e: React.FormEvent, existingService?: Service) {
     e.preventDefault();
+    if (!isServiceEditorDirty(existingService)) return;
+
     const parsedDuration = Number(svcDuration);
     const parsedPrice = Number(svcPrice);
 
@@ -583,35 +775,43 @@ export function AdminDashboard({
       return;
     }
 
-    startTransition(async () => {
-      const res = await upsertServiceAction({
-        id: existingService?.id,
-        name: svcName,
-        description: svcDescription,
-        category: svcCategory,
-        duration_minutes: Math.round(parsedDuration),
-        price: parsedPrice,
-        allow_quantity: svcAllowQty,
-        is_active: svcActive,
-        sort_order: existingService?.sort_order,
-      });
+    requestSaveConfirmation(
+      existingService ? "Guardar cambios del servicio" : "Crear nuevo servicio",
+      existingService
+        ? `¿Confirmas que deseas guardar los cambios en "${svcName.trim() || existingService.name}"?`
+        : `¿Confirmas que deseas agregar "${svcName.trim()}" al catálogo?`,
+      () => {
+        startTransition(async () => {
+          const res = await upsertServiceAction({
+            id: existingService?.id,
+            name: svcName,
+            description: svcDescription,
+            category: svcCategory,
+            duration_minutes: Math.round(parsedDuration),
+            price: parsedPrice,
+            allow_quantity: svcAllowQty,
+            is_active: svcActive,
+            sort_order: existingService?.sort_order,
+          });
 
-      if (!res.ok) {
-        notify("error", res.error);
-        return;
-      }
+          if (!res.ok) {
+            notify("error", res.error);
+            return;
+          }
 
-      if (existingService) {
-        setServices((prev) =>
-          prev.map((s) => (s.id === res.service.id ? res.service : s))
-        );
-        notify("success", `Servicio "${res.service.name}" actualizado.`);
-      } else {
-        setServices((prev) => [...prev, res.service]);
-        notify("success", `Servicio "${res.service.name}" creado.`);
+          if (existingService) {
+            setServices((prev) =>
+              prev.map((s) => (s.id === res.service.id ? res.service : s))
+            );
+            notify("success", `Servicio "${res.service.name}" actualizado.`);
+          } else {
+            setServices((prev) => [...prev, res.service]);
+            notify("success", `Servicio "${res.service.name}" creado.`);
+          }
+          cancelServiceEditor();
+        });
       }
-      cancelServiceEditor();
-    });
+    );
   }
 
   function handleDeleteService(service: Service) {
@@ -637,25 +837,36 @@ export function AdminDashboard({
 
   function handleChangeServiceSort(nextMode: ServiceSortMode) {
     setServiceSort(nextMode);
-    startTransition(async () => {
-      const res = await updateServiceSortModeAction(nextMode);
-      if (!res.ok) {
-        notify("error", res.error);
-        return;
+  }
+
+  function handleSaveServiceSort() {
+    if (!isServiceSortDirty) return;
+    const label =
+      serviceSort === "price_desc"
+        ? "Mayor a menor precio"
+        : serviceSort === "price_asc"
+        ? "Menor a mayor precio"
+        : "Relevancia manual";
+
+    requestSaveConfirmation(
+      "Guardar orden de servicios",
+      `¿Confirmas que deseas cambiar el orden público de los servicios a "${label}"?`,
+      () => {
+        startTransition(async () => {
+          const res = await updateServiceSortModeAction(serviceSort);
+          if (!res.ok) {
+            notify("error", res.error);
+            return;
+          }
+          setSettings(res.settings);
+          notify(
+            "success",
+            `Orden público de servicios guardado: ${label}.`
+          );
+          router.refresh();
+        });
       }
-      setSettings(res.settings);
-      const label =
-        nextMode === "price_desc"
-          ? "Mayor a menor precio"
-          : nextMode === "price_asc"
-          ? "Menor a mayor precio"
-          : "Relevancia manual";
-      notify(
-        "success",
-        `Orden público de servicios actualizado a: ${label}.`
-      );
-      router.refresh();
-    });
+    );
   }
 
   function handleMoveService(
@@ -698,30 +909,38 @@ export function AdminDashboard({
 
   function handleSaveScheduleAndReminders(e: React.FormEvent) {
     e.preventDefault();
-    startTransition(async () => {
-      const res = await updateScheduleSettingsAction({
-        working_days: workingDays,
-        work_start_time: workStart,
-        work_end_time: workEnd,
-        slot_interval_minutes: slotInterval,
-        reminder_enabled: reminderEnabled,
-        reminder_hours_before: reminderHours,
-        min_booking_notice_hours: minNoticeHours,
-        max_booking_advance_days: maxAdvanceDays,
-      });
+    if (!isScheduleDirty) return;
 
-      if (!res.ok) {
-        notify("error", res.error);
-        return;
+    requestSaveConfirmation(
+      "Guardar configuración de agenda",
+      "¿Confirmas que deseas guardar los cambios realizados en horarios, antelación y recordatorios?",
+      () => {
+        startTransition(async () => {
+          const res = await updateScheduleSettingsAction({
+            working_days: workingDays,
+            work_start_time: workStart,
+            work_end_time: workEnd,
+            slot_interval_minutes: slotInterval,
+            reminder_enabled: reminderEnabled,
+            reminder_hours_before: reminderHours,
+            min_booking_notice_hours: minNoticeHours,
+            max_booking_advance_days: maxAdvanceDays,
+          });
+
+          if (!res.ok) {
+            notify("error", res.error);
+            return;
+          }
+
+          setSettings(res.settings);
+          notify(
+            "success",
+            "Horarios, antelación para clientas y recordatorios guardados."
+          );
+          router.refresh();
+        });
       }
-
-      setSettings(res.settings);
-      notify(
-        "success",
-        "Horarios, antelación para clientas y recordatorios guardados."
-      );
-      router.refresh();
-    });
+    );
   }
 
   async function handleRunRemindersNow() {
@@ -841,37 +1060,46 @@ export function AdminDashboard({
 
   function handleSaveEditBlock(e: React.FormEvent) {
     e.preventDefault();
-    if (!editingBlockId) return;
-    startTransition(async () => {
-      const res = await updateBlockedDateAction({
-        id: editingBlockId,
-        blocked_date: editBlockDate,
-        block_type: editBlockType,
-        start_time: editBlockType === "time_range" ? editBlockTimeStart : null,
-        end_time: editBlockType === "time_range" ? editBlockTimeEnd : null,
-        reason: editBlockReason,
-        show_reason_to_client: editBlockShowReason,
-        notify_clients: editBlockNotifyClients,
-      });
+    if (!editingBlockId || !isBlockEditDirty) return;
 
-      if (!res.ok) {
-        notify("error", res.error);
-        return;
+    requestSaveConfirmation(
+      "Guardar cambios del bloqueo",
+      editBlockNotifyClients
+        ? "¿Confirmas que deseas guardar este bloqueo y notificar por correo a tus clientas?"
+        : "¿Confirmas que deseas guardar los cambios realizados en este bloqueo?",
+      () => {
+        startTransition(async () => {
+          const res = await updateBlockedDateAction({
+            id: editingBlockId,
+            blocked_date: editBlockDate,
+            block_type: editBlockType,
+            start_time: editBlockType === "time_range" ? editBlockTimeStart : null,
+            end_time: editBlockType === "time_range" ? editBlockTimeEnd : null,
+            reason: editBlockReason,
+            show_reason_to_client: editBlockShowReason,
+            notify_clients: editBlockNotifyClients,
+          });
+
+          if (!res.ok) {
+            notify("error", res.error);
+            return;
+          }
+
+          setBlockedDates((prev) =>
+            prev
+              .map((b) => (b.id === res.updated.id ? res.updated : b))
+              .sort((a, b) => a.blocked_date.localeCompare(b.blocked_date))
+          );
+          setEditingBlockId(null);
+          notify(
+            "success",
+            `Bloqueo actualizado correctamente.${formatBroadcastSummary(
+              res.notificationStats
+            )}`
+          );
+        });
       }
-
-      setBlockedDates((prev) =>
-        prev
-          .map((b) => (b.id === res.updated.id ? res.updated : b))
-          .sort((a, b) => a.blocked_date.localeCompare(b.blocked_date))
-      );
-      setEditingBlockId(null);
-      notify(
-        "success",
-        `Bloqueo actualizado correctamente.${formatBroadcastSummary(
-          res.notificationStats
-        )}`
-      );
-    });
+    );
   }
 
   async function handleNotifyClientsForBlock(item: BlockedDate) {
@@ -956,35 +1184,88 @@ export function AdminDashboard({
     }
   }
 
+  function handleSaveCustomThemePreset() {
+    const trimmedName =
+      customThemeName.trim() || `Mi tema ${savedCustomThemes.length + 1}`;
+    const basePreset = THEME_PRESETS[themePreset];
+    const nextPreset: CustomThemePreset = {
+      id: `custom-${Date.now()}`,
+      name: trimmedName,
+      background: customBg || basePreset.bg,
+      primary: customPrimary || basePreset.primary,
+      accent: customAccent || basePreset.accent,
+    };
+    setSavedCustomThemes((prev) => [...prev, nextPreset]);
+    setCustomThemeName("");
+    notify(
+      "success",
+      `Tema "${trimmedName}" agregado a tus temas guardados. Confirma en "Guardar y publicar marca y tema" para almacenarlo.`
+    );
+  }
+
+  function handleApplyCustomThemePreset(preset: CustomThemePreset) {
+    setCustomBg(preset.background);
+    setCustomPrimary(preset.primary);
+    setCustomAccent(preset.accent);
+    previewTheme({
+      theme_preset: themePreset,
+      custom_background: preset.background,
+      custom_primary: preset.primary,
+      custom_accent: preset.accent,
+    });
+  }
+
+  function handleDeleteCustomThemePreset(presetId: string) {
+    setSavedCustomThemes((prev) => prev.filter((item) => item.id !== presetId));
+  }
+
   function handleSaveBranding(e: React.FormEvent) {
     e.preventDefault();
-    startTransition(async () => {
-      const res = await updateSiteSettingsAction({
-        brand_name: brandName,
-        brand_tagline: brandTagline,
-        logo_url: logoUrl,
-        theme_preset: themePreset,
-        custom_primary: customPrimary || null,
-        custom_accent: customAccent || null,
-        custom_background: customBg || null,
-        currency_code: currencyCode,
-        currency_locale: currencyLocale,
-        notification_email: notificationEmail,
-        work_start_time: workStart,
-        work_end_time: workEnd,
-        slot_interval_minutes: slotInterval,
-      });
+    if (!isBrandingDirty) return;
 
-      if (!res.ok) {
-        notify("error", res.error);
-        return;
-      }
+    requestSaveConfirmation(
+      "Guardar y publicar marca y tema",
+      "¿Confirmas que deseas guardar los cambios de marca, paleta de colores, temas guardados y temporada en la vista de clientas?",
+      () => {
+        startTransition(async () => {
+          const res = await updateSiteSettingsAction({
+            brand_name: brandName,
+            brand_tagline: brandTagline,
+            logo_url: logoUrl,
+            theme_preset: themePreset,
+            custom_primary: customPrimary || null,
+            custom_accent: customAccent || null,
+            custom_background: customBg || null,
+            saved_custom_themes: savedCustomThemes,
+            seasonal_theme: seasonalTheme,
+            seasonal_banner_text: seasonalBannerText,
+            currency_code: currencyCode,
+            currency_locale: currencyLocale,
+            notification_email: notificationEmail,
+            work_start_time: workStart,
+            work_end_time: workEnd,
+            slot_interval_minutes: slotInterval,
+          });
 
-      setSettings(res.settings);
-      previewTheme(res.settings);
-      notify("success", "¡Identidad de marca y tema visual guardados!");
-      router.refresh();
-    });
+          if (!res.ok) {
+            notify("error", res.error);
+            return;
+          }
+
+          setSettings(res.settings);
+          setSavedCustomThemes(res.settings.saved_custom_themes ?? []);
+          setSeasonalTheme(res.settings.seasonal_theme ?? "none");
+          setSeasonalBannerText(res.settings.seasonal_banner_text ?? "");
+          previewTheme(res.settings);
+          notify(
+            "success",
+            "¡Identidad de marca, temas y temporada guardados y publicados!"
+          );
+          router.refresh();
+        });
+      },
+      "Sí, guardar y publicar"
+    );
   }
 
   const mainServices = useMemo(
@@ -1134,7 +1415,7 @@ export function AdminDashboard({
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 pt-1">
+        <div className="flex items-center justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={cancelServiceEditor}
@@ -1142,14 +1423,20 @@ export function AdminDashboard({
           >
             Cancelar
           </button>
-          <button
-            type="submit"
-            disabled={isPending}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50 cursor-pointer"
-          >
-            {isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            Guardar
-          </button>
+          {isServiceEditorDirty(existingService) ? (
+            <button
+              type="submit"
+              disabled={isPending}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              {isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {existingService ? "Guardar cambios" : "Guardar servicio"}
+            </button>
+          ) : (
+            <span className="text-[11px] text-muted-fg px-2">
+              {existingService ? "Sin cambios" : "Completa los campos"}
+            </span>
+          )}
         </div>
       </form>
     );
@@ -1405,38 +1692,105 @@ export function AdminDashboard({
               </button>
             </div>
 
-            {/* Compact KPI Strip */}
+            {/* Global Interactive KPI Strip */}
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
-              <div className="rounded-2xl border border-border bg-surface p-3.5 sm:p-4">
-                <p className="text-[11px] sm:text-xs text-muted-fg">Total</p>
+              <button
+                type="button"
+                onClick={() => loadStatusFilteredList("all")}
+                className={`rounded-2xl border p-3.5 sm:p-4 text-left transition cursor-pointer ${
+                  agendaDisplay === "list" && listMode === "status_all"
+                    ? "border-accent bg-accent/10 ring-2 ring-accent/25 shadow-xs"
+                    : "border-border bg-surface hover:border-accent/50"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <p className="text-[11px] sm:text-xs font-medium text-muted-fg">
+                    Total
+                  </p>
+                  <span className="text-[10px] text-muted-fg/80">Global</span>
+                </div>
                 <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-fg">
-                  {agendaStats.total}
+                  {globalStats.total}
                 </p>
-              </div>
-              <div className="rounded-2xl border border-border bg-surface p-3.5 sm:p-4">
-                <p className="text-[11px] sm:text-xs text-muted-fg">Pendientes</p>
+                <p className="mt-0.5 text-[10px] text-muted-fg">
+                  Toca para ver lista
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => loadStatusFilteredList("pending")}
+                className={`rounded-2xl border p-3.5 sm:p-4 text-left transition cursor-pointer ${
+                  agendaDisplay === "list" && listMode === "status_pending"
+                    ? "border-amber-500 bg-amber-50/90 ring-2 ring-amber-400/40 shadow-xs"
+                    : "border-border bg-surface hover:border-amber-400"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <p className="text-[11px] sm:text-xs font-medium text-amber-800">
+                    Pendientes
+                  </p>
+                  <span className="text-[10px] text-amber-700/80">Global</span>
+                </div>
                 <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-amber-700">
-                  {agendaStats.pending}
+                  {globalStats.pending}
                 </p>
-              </div>
-              <div className="rounded-2xl border border-border bg-surface p-3.5 sm:p-4">
-                <p className="text-[11px] sm:text-xs text-muted-fg">Confirmadas</p>
+                <p className="mt-0.5 text-[10px] text-muted-fg">
+                  Filtrar por confirmar
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => loadStatusFilteredList("confirmed")}
+                className={`rounded-2xl border p-3.5 sm:p-4 text-left transition cursor-pointer ${
+                  agendaDisplay === "list" && listMode === "status_confirmed"
+                    ? "border-emerald-600 bg-emerald-50 ring-2 ring-emerald-500/35 shadow-xs"
+                    : "border-border bg-surface hover:border-emerald-500"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <p className="text-[11px] sm:text-xs font-medium text-emerald-800">
+                    Confirmadas
+                  </p>
+                  <span className="text-[10px] text-emerald-700/80">Global</span>
+                </div>
                 <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-emerald-700">
-                  {agendaStats.confirmed}
+                  {globalStats.confirmed}
                 </p>
-              </div>
-              <div className="rounded-2xl border border-accent/35 bg-accent/10 p-3.5 sm:p-4">
-                <p className="text-[11px] sm:text-xs font-medium text-accent">
-                  Estimado
+                <p className="mt-0.5 text-[10px] text-muted-fg">
+                  Filtrar confirmadas
                 </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => loadStatusFilteredList("completed")}
+                className={`rounded-2xl border p-3.5 sm:p-4 text-left transition cursor-pointer ${
+                  agendaDisplay === "list" && listMode === "status_completed"
+                    ? "border-blue-700 bg-blue-50 ring-2 ring-blue-600/30 shadow-xs"
+                    : "border-blue-500/40 bg-blue-50/40 hover:border-blue-600"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <p className="text-[11px] sm:text-xs font-semibold text-blue-800">
+                    Estimado
+                  </p>
+                  <span className="text-[10px] font-medium text-blue-700">
+                    {globalStats.completed} comp.
+                  </span>
+                </div>
                 <p className="mt-0.5 font-display text-xl sm:text-2xl font-semibold text-fg truncate">
                   {formatCurrency(
-                    agendaStats.revenue,
+                    globalStats.completedRevenue,
                     settings.currency_code,
                     settings.currency_locale
                   )}
                 </p>
-              </div>
+                <p className="mt-0.5 text-[10px] text-blue-800/80">
+                  Solo citas completadas
+                </p>
+              </button>
             </div>
 
             {agendaDisplay === "calendar" ? (
@@ -1520,6 +1874,14 @@ export function AdminDashboard({
                   <h2 className="mb-3 font-display text-xl sm:text-2xl font-semibold text-fg capitalize">
                     {listMode === "upcoming"
                       ? "Próximas citas programadas"
+                      : listMode === "status_all"
+                      ? `Todas las citas (${appointments.length})`
+                      : listMode === "status_pending"
+                      ? `Citas pendientes por confirmar (${appointments.length})`
+                      : listMode === "status_confirmed"
+                      ? `Citas confirmadas (${appointments.length})`
+                      : listMode === "status_completed"
+                      ? `Citas completadas (${appointments.length})`
                       : formatDateSpanish(selectedDate)}
                   </h2>
 
@@ -1549,7 +1911,7 @@ export function AdminDashboard({
                                 {formatTime12h(appt.start_time)} –{" "}
                                 {formatTime12h(appt.end_time)}
                               </span>
-                              {listMode === "upcoming" && (
+                              {listMode !== "day" && (
                                 <span className="text-xs font-medium text-muted-fg capitalize">
                                   {formatDateSpanish(appt.appointment_date)}
                                 </span>
@@ -1605,7 +1967,7 @@ export function AdminDashboard({
                             )}
                           </div>
 
-                          {/* Strict Contextual Status Controls */}
+                          {/* Contextual Status Controls */}
                           <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-3 lg:border-0 lg:pt-0 shrink-0">
                             {appt.status === "pending" && (
                               <button
@@ -1614,7 +1976,7 @@ export function AdminDashboard({
                                 onClick={() =>
                                   handleStatusChange(appt.id, "confirmed")
                                 }
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-900 hover:bg-emerald-100 disabled:opacity-40 transition cursor-pointer"
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-40 transition cursor-pointer"
                               >
                                 <Check className="h-3.5 w-3.5" />
                                 Confirmar
@@ -1628,11 +1990,49 @@ export function AdminDashboard({
                                 onClick={() =>
                                   handleStatusChange(appt.id, "completed")
                                 }
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-40 transition cursor-pointer"
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs hover:bg-blue-800 disabled:opacity-40 transition cursor-pointer"
                               >
                                 <CheckCircle2 className="h-3.5 w-3.5" />
                                 Completar
                               </button>
+                            )}
+
+                            {appt.status === "completed" && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[11px] font-medium text-muted-fg">
+                                  Cambiar a:
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={updatingApptId === appt.id}
+                                  onClick={() =>
+                                    handleStatusChange(appt.id, "confirmed")
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 transition cursor-pointer"
+                                >
+                                  Confirmada
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={updatingApptId === appt.id}
+                                  onClick={() =>
+                                    handleStatusChange(appt.id, "pending")
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-40 transition cursor-pointer"
+                                >
+                                  Pendiente
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={updatingApptId === appt.id}
+                                  onClick={() =>
+                                    handleStatusChange(appt.id, "cancelled")
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-900 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
+                                >
+                                  Cancelada
+                                </button>
+                              </div>
                             )}
 
                             {(appt.status === "pending" ||
@@ -1734,6 +2134,21 @@ export function AdminDashboard({
                   value={serviceSort}
                   onChange={handleChangeServiceSort}
                 />
+                {isServiceSortDirty && (
+                  <button
+                    type="button"
+                    disabled={isPending}
+                    onClick={handleSaveServiceSort}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3.5 py-2 text-xs font-semibold text-primary-fg shadow-xs hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
+                  >
+                    {isPending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    Guardar orden
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => openCreateService("main")}
@@ -2040,18 +2455,24 @@ export function AdminDashboard({
                     </div>
 
                     <div className="flex justify-end pt-1">
-                      <button
-                        type="submit"
-                        disabled={isPending}
-                        className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                      >
-                        {isPending ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                        )}
-                        Guardar horario
-                      </button>
+                      {isHoursDirty ? (
+                        <button
+                          type="submit"
+                          disabled={isPending}
+                          className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                        >
+                          {isPending ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          )}
+                          Guardar horario
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-muted-fg">
+                          Sin cambios pendientes
+                        </span>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2166,18 +2587,24 @@ export function AdminDashboard({
                     </div>
 
                     <div className="flex justify-end pt-1">
-                      <button
-                        type="submit"
-                        disabled={isPending}
-                        className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                      >
-                        {isPending ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                        )}
-                        Guardar antelación
-                      </button>
+                      {isNoticeDirty ? (
+                        <button
+                          type="submit"
+                          disabled={isPending}
+                          className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                        >
+                          {isPending ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          )}
+                          Guardar antelación
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-muted-fg">
+                          Sin cambios pendientes
+                        </span>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2288,18 +2715,24 @@ export function AdminDashboard({
                         Probar recordatorios ahora
                       </button>
 
-                      <button
-                        type="submit"
-                        disabled={isPending}
-                        className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                      >
-                        {isPending ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                        )}
-                        Guardar recordatorios
-                      </button>
+                      {isRemindersDirty ? (
+                        <button
+                          type="submit"
+                          disabled={isPending}
+                          className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                        >
+                          {isPending ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          )}
+                          Guardar recordatorios
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-muted-fg">
+                          Sin cambios pendientes
+                        </span>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2677,7 +3110,7 @@ export function AdminDashboard({
                             </label>
                           </div>
 
-                          <div className="flex justify-end gap-2 pt-1">
+                          <div className="flex items-center justify-end gap-2 pt-1">
                             <button
                               type="button"
                               onClick={cancelEditBlock}
@@ -2685,16 +3118,22 @@ export function AdminDashboard({
                             >
                               Cancelar
                             </button>
-                            <button
-                              type="submit"
-                              disabled={isPending}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                            >
-                              {isPending && (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              )}
-                              Guardar cambios
-                            </button>
+                            {isBlockEditDirty ? (
+                              <button
+                                type="submit"
+                                disabled={isPending}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                              >
+                                {isPending && (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                )}
+                                Guardar cambios
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-muted-fg px-2">
+                                Sin cambios
+                              </span>
+                            )}
                           </div>
                         </form>
                       ) : (
@@ -3047,23 +3486,211 @@ export function AdminDashboard({
                       />
                     </label>
                   </div>
+
+                  {/* Guardar tema personalizado */}
+                  <div className="flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row">
+                    <input
+                      type="text"
+                      value={customThemeName}
+                      onChange={(e) => setCustomThemeName(e.target.value)}
+                      placeholder="Nombre del tema (ej. Dorado Navideño)"
+                      maxLength={40}
+                      className="flex-1 rounded-xl border border-border bg-surface px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveCustomThemePreset}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-fg hover:opacity-90 transition cursor-pointer shrink-0"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Guardar en mis temas
+                    </button>
+                  </div>
+
+                  {savedCustomThemes.length > 0 && (
+                    <div className="space-y-2 border-t border-border/60 pt-3">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
+                        Mis temas guardados ({savedCustomThemes.length})
+                      </p>
+                      <div className="grid gap-2">
+                        {savedCustomThemes.map((saved) => {
+                          const active =
+                            customBg.toLowerCase() ===
+                              saved.background.toLowerCase() &&
+                            customPrimary.toLowerCase() ===
+                              saved.primary.toLowerCase() &&
+                            customAccent.toLowerCase() ===
+                              saved.accent.toLowerCase();
+                          return (
+                            <div
+                              key={saved.id}
+                              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition ${
+                                active
+                                  ? "border-accent bg-accent/10 ring-1 ring-accent/25"
+                                  : "border-border bg-surface hover:border-accent/50"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleApplyCustomThemePreset(saved)
+                                }
+                                className="flex flex-1 items-center justify-between gap-2 text-left min-w-0 cursor-pointer"
+                              >
+                                <span className="truncate text-xs font-semibold text-fg">
+                                  {saved.name}
+                                </span>
+                                <span className="flex items-center gap-1 shrink-0">
+                                  {[
+                                    saved.background,
+                                    saved.primary,
+                                    saved.accent,
+                                  ].map((hex, idx) => (
+                                    <span
+                                      key={`${saved.id}-${idx}`}
+                                      className="h-4 w-4 rounded-full border border-black/15"
+                                      style={{ backgroundColor: hex }}
+                                    />
+                                  ))}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleDeleteCustomThemePreset(saved.id)
+                                }
+                                title="Eliminar tema guardado"
+                                className="rounded-lg p-1.5 text-muted-fg hover:bg-rose-50 hover:text-rose-700 cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
 
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={isPending}
-                className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-accent px-6 py-3 text-sm font-semibold text-accent-fg shadow-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
-              >
-                {isPending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="h-4 w-4" />
+            {/* Seasonal Themes (Boutique, strictly within studio color palette) */}
+            <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-accent">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Ambientación por Temporada
+                  </div>
+                  <h2 className="mt-1 font-display text-2xl font-semibold text-fg">
+                    Tema de Temporada (Vista Clienta)
+                  </h2>
+                  <p className="mt-1 text-xs text-muted-fg max-w-2xl">
+                    Publica una ambientación boutique de temporada en la vista
+                    de tus clientas (inicio, login y reservas) sin salirte nunca
+                    de tu paleta de colores actual.
+                  </p>
+                </div>
+                {seasonalTheme !== "none" && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-3 py-1 text-xs font-semibold text-accent">
+                    {SEASONAL_THEMES[seasonalTheme].emoji}{" "}
+                    {SEASONAL_THEMES[seasonalTheme].name}
+                  </span>
                 )}
-                Guardar marca y tema
-              </button>
+              </div>
+
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {Object.values(SEASONAL_THEMES).map((season) => {
+                  const selected = seasonalTheme === season.id;
+                  return (
+                    <button
+                      key={season.id}
+                      type="button"
+                      onClick={() => setSeasonalTheme(season.id)}
+                      className={`flex flex-col gap-1.5 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
+                        selected
+                          ? "border-accent bg-accent/10 ring-2 ring-accent/20"
+                          : "border-border bg-bg/35 hover:border-accent/45 hover:bg-surface-muted/40"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold text-fg">
+                          {season.emoji ? `${season.emoji} ` : ""}
+                          {season.name}
+                        </span>
+                        <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-muted-fg">
+                          {season.badge}
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-fg leading-relaxed">
+                        {season.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {seasonalTheme !== "none" && (
+                <div className="space-y-3 rounded-2xl border border-accent/25 bg-bg/40 p-4">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-muted-fg">
+                      Mensaje de la cinta de temporada (opcional — se adapta a
+                      tu paleta)
+                    </label>
+                    <input
+                      type="text"
+                      value={seasonalBannerText}
+                      onChange={(e) => setSeasonalBannerText(e.target.value)}
+                      placeholder={SEASONAL_THEMES[seasonalTheme].defaultBanner}
+                      maxLength={140}
+                      className="w-full rounded-xl border border-border bg-surface px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Live Client Preview Ribbon */}
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
+                      Vista previa en la página de tus clientas
+                    </p>
+                    <div className="overflow-hidden rounded-xl border border-accent/25 bg-primary px-4 py-2.5 text-center text-xs font-medium text-primary-fg shadow-2xs">
+                      <span className="mr-1.5 text-accent">
+                        {SEASONAL_THEMES[seasonalTheme].symbols[0]}
+                      </span>
+                      {seasonalBannerText.trim() ||
+                        SEASONAL_THEMES[seasonalTheme].defaultBanner}
+                      <span className="ml-1.5 text-accent">
+                        {SEASONAL_THEMES[seasonalTheme].symbols[1]}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              {isBrandingDirty ? (
+                <>
+                  <span className="text-xs font-medium text-accent">
+                    Tienes cambios pendientes por guardar
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={isPending}
+                    className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-accent px-6 py-3 text-sm font-semibold text-accent-fg shadow-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isPending ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-4 w-4" />
+                    )}
+                    Guardar y publicar marca y tema
+                  </button>
+                </>
+              ) : (
+                <span className="text-xs text-muted-fg">
+                  Sin cambios pendientes por guardar
+                </span>
+              )}
             </div>
           </form>
         )}
@@ -3090,6 +3717,64 @@ export function AdminDashboard({
         brandName={brandName || settings.brand_name}
         brandTagline={brandTagline || settings.brand_tagline}
       />
+
+      {/* Explicit Save Confirmation Modal */}
+      {confirmSaveModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setConfirmSaveModal(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl border border-border bg-surface p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent/15 text-accent">
+                  <CheckCircle2 className="h-5 w-5" />
+                </div>
+                <h3 className="font-display text-xl font-semibold text-fg">
+                  {confirmSaveModal.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmSaveModal(null)}
+                className="rounded-full p-1.5 text-muted-fg hover:bg-surface-muted cursor-pointer"
+                aria-label="Cerrar"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="text-sm leading-relaxed text-muted-fg">
+              {confirmSaveModal.description}
+            </p>
+
+            <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={() => setConfirmSaveModal(null)}
+                className="rounded-xl border border-border px-4 py-2.5 text-xs font-semibold text-fg hover:bg-surface-muted transition cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = confirmSaveModal.onConfirm;
+                  setConfirmSaveModal(null);
+                  fn();
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 transition cursor-pointer"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {confirmSaveModal.confirmLabel || "Sí, guardar cambios"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,4 +1,80 @@
-import type { SiteSettings, ThemePresetId } from "./types";
+import type { SeasonalThemeId, SiteSettings, ThemePresetId } from "./types";
+
+export interface SeasonalThemeOption {
+  id: SeasonalThemeId;
+  name: string;
+  badge: string;
+  emoji: string;
+  description: string;
+  defaultBanner: string;
+  symbols: [string, string, string];
+}
+
+export const SEASONAL_THEMES: Record<SeasonalThemeId, SeasonalThemeOption> = {
+  none: {
+    id: "none",
+    name: "Sin temporada (Clásico)",
+    badge: "Estándar",
+    emoji: "✦",
+    description: "Estilo limpio permanente de tu marca sin decoración de temporada.",
+    defaultBanner: "",
+    symbols: ["✦", "✧", "✦"],
+  },
+  christmas: {
+    id: "christmas",
+    name: "Navidad Boutique",
+    badge: "Temporada",
+    emoji: "❄️",
+    description: "Copos minimalistas y destellos dorados en la paleta de tu estudio.",
+    defaultBanner: "❄️ Felices Fiestas · Agenda tu cita navideña con anticipación ✦",
+    symbols: ["❄", "✦", "✧"],
+  },
+  new_year: {
+    id: "new_year",
+    name: "Año Nuevo",
+    badge: "Temporada",
+    emoji: "✨",
+    description: "Destellos festivos elegantes para recibir el nuevo año.",
+    defaultBanner: "✨ Celebra el Nuevo Año con unas manos radiantes ✨",
+    symbols: ["✦", "✶", "✧"],
+  },
+  valentine: {
+    id: "valentine",
+    name: "San Valentín",
+    badge: "Temporada",
+    emoji: "♡",
+    description: "Detalles románticos y sutiles corazones en armonía con tu paleta.",
+    defaultBanner: "♡ Mes del Amor · Diseños especiales de San Valentín disponibles ♡",
+    symbols: ["♡", "✦", "♥"],
+  },
+  spring: {
+    id: "spring",
+    name: "Primavera Floral",
+    badge: "Temporada",
+    emoji: "✿",
+    description: "Acentos florales suaves y luminosos respetando tus colores.",
+    defaultBanner: "✿ Temporada Primavera · Nuevos tonos y diseños botánicos ✿",
+    symbols: ["✿", "❀", "✦"],
+  },
+  mothers_day: {
+    id: "mothers_day",
+    name: "Día de la Madre",
+    badge: "Temporada",
+    emoji: "❀",
+    description: "Edición especial de homenaje para consentir a mamá.",
+    defaultBanner: "❀ Mes de Mamá · Regala o agenda una experiencia especial ❀",
+    symbols: ["❀", "♡", "✦"],
+  },
+  halloween: {
+    id: "halloween",
+    name: "Otoño & Halloween Chic",
+    badge: "Temporada",
+    emoji: "☽",
+    description: "Lunas y estrellas otoñales minimalistas dentro de tu misma paleta.",
+    defaultBanner: "☽ Edición Otoño · Diseños exclusivos de temporada disponibles ✦",
+    symbols: ["☽", "✦", "✧"],
+  },
+};
 
 export interface ThemePalette {
   id: ThemePresetId;
@@ -122,6 +198,9 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   min_booking_notice_hours: 2,
   max_booking_advance_days: 30,
   service_sort_mode: "price_desc",
+  saved_custom_themes: [],
+  seasonal_theme: "none",
+  seasonal_banner_text: "",
   updated_at: new Date().toISOString(),
 };
 

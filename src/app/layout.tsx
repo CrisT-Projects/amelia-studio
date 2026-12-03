@@ -1,18 +1,39 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { CSSProperties } from "react";
 import { getSiteSettings } from "@/lib/queries";
 import { resolveThemeVariables } from "@/lib/themes";
 import { VisitTracker } from "@/components/VisitTracker";
 import { SessionPersistenceGuard } from "@/components/SessionPersistenceGuard";
+import { SeasonalOverlay } from "@/components/SeasonalOverlay";
+import { PwaInstallPrompt } from "@/components/PwaInstallPrompt";
 import "./globals.css";
 
 export const dynamic = "force-dynamic";
+
+export const viewport: Viewport = {
+  themeColor: "#1C1410",
+  width: "device-width",
+  initialScale: 1,
+};
 
 export async function generateMetadata(): Promise<Metadata> {
   const settings = await getSiteSettings();
   return {
     title: `${settings.brand_name} · ${settings.brand_tagline}`,
     description: `Agenda tu cita en ${settings.brand_name}. ${settings.brand_tagline}`,
+    manifest: "/manifest.webmanifest",
+    appleWebApp: {
+      capable: true,
+      title: settings.brand_name || "AMELIA",
+      statusBarStyle: "default",
+    },
+    icons: {
+      icon: [
+        { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+        { url: "/icon-512.png", sizes: "512x512", type: "image/png" },
+      ],
+      apple: [{ url: "/icon-192.png", sizes: "192x192", type: "image/png" }],
+    },
   };
 }
 
@@ -41,7 +62,12 @@ export default async function RootLayout({
       <body className="min-h-screen bg-bg text-fg antialiased selection:bg-accent/25">
         <SessionPersistenceGuard />
         <VisitTracker />
+        <SeasonalOverlay
+          seasonalTheme={settings.seasonal_theme}
+          bannerText={settings.seasonal_banner_text}
+        />
         {children}
+        <PwaInstallPrompt brandName={settings.brand_name} />
       </body>
     </html>
   );
