@@ -1,4 +1,4 @@
-import webpush from "web-push";
+import { sendNotification, setVapidDetails } from "web-push";
 import {
   createClient as createSupabaseClient,
   type SupabaseClient,
@@ -34,7 +34,7 @@ function ensureVapidConfigured(): boolean {
   }
 
   if (!vapidConfigured) {
-    webpush.setVapidDetails(subject, publicKey, privateKey);
+    setVapidDetails(subject, publicKey, privateKey);
     vapidConfigured = true;
   }
 
@@ -72,7 +72,7 @@ async function dispatchToSubscriptions(
   await Promise.all(
     subscriptions.map(async (sub) => {
       try {
-        await webpush.sendNotification(
+        await sendNotification(
           {
             endpoint: sub.endpoint,
             keys: {
