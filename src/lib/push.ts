@@ -184,7 +184,7 @@ export async function sendPushToUser(
     if (subs.length > 0) {
       return dispatchToSubscriptions(
         subs,
-        { ...payload, url: payload.url || "/reservar" },
+        { ...payload, url: payload.url || "/reservar?tab=history" },
         supabase
       );
     }
@@ -198,7 +198,7 @@ export async function sendPushToUser(
     if (subs.length > 0) {
       return dispatchToSubscriptions(
         subs,
-        { ...payload, url: payload.url || "/reservar" },
+        { ...payload, url: payload.url || "/reservar?tab=history" },
         supabase
       );
     }

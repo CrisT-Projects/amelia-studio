@@ -11,6 +11,11 @@
   --accent: #A86434;
   --accent-fg: #FFFBF7;
   --border: #DECBB6;
+  --font-display-active: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --font-sans-active: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --ui-card-radius: 20px;
+  --ui-btn-radius: 12px;
+  --ui-input-radius: 12px;
 }
 
 @theme inline {
@@ -24,8 +29,8 @@
   --color-accent: var(--accent);
   --color-accent-fg: var(--accent-fg);
   --color-border: var(--border);
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-serif: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --font-sans: var(--font-sans-active);
+  --font-serif: var(--font-display-active);
 }
 
 * {
@@ -36,13 +41,44 @@ html,
 body {
   background-color: var(--bg);
   color: var(--fg);
-  font-family: var(--font-sans);
+  font-family: var(--font-sans-active);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
 .font-display {
-  font-family: var(--font-serif);
+  font-family: var(--font-display-active);
+}
+
+/* Global UI Shape Controls (sharp / soft / pill) */
+[data-ui-radius="sharp"] .rounded-3xl,
+[data-ui-radius="sharp"] .rounded-2xl {
+  border-radius: 6px !important;
+}
+
+[data-ui-radius="sharp"] .rounded-xl,
+[data-ui-radius="sharp"] .rounded-lg,
+[data-ui-radius="sharp"] .rounded-full:not(img):not([data-keep-round="true"]) {
+  border-radius: 4px !important;
+}
+
+[data-ui-radius="pill"] .rounded-3xl {
+  border-radius: 28px !important;
+}
+
+[data-ui-radius="pill"] .rounded-2xl {
+  border-radius: 24px !important;
+}
+
+[data-ui-radius="pill"] button.rounded-xl,
+[data-ui-radius="pill"] a.rounded-xl {
+  border-radius: 9999px !important;
+}
+
+[data-ui-radius="pill"] input.rounded-xl,
+[data-ui-radius="pill"] select.rounded-xl,
+[data-ui-radius="pill"] textarea.rounded-xl {
+  border-radius: 18px !important;
 }
 
 /* Smooth custom scrollbar */
@@ -64,10 +100,10 @@ body {
     opacity: 0;
   }
   15% {
-    opacity: 0.35;
+    opacity: 0.4;
   }
   85% {
-    opacity: 0.25;
+    opacity: 0.28;
   }
   100% {
     transform: translateY(108vh) translateX(18px) rotate(180deg);

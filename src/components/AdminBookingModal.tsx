@@ -19,6 +19,7 @@ import {
 } from "@/lib/availability";
 import { formatCurrency, formatDuration } from "@/lib/themes";
 import { sortServicesList } from "@/lib/service-sort";
+import { getColombianHoliday } from "@/lib/colombian-holidays";
 import { adminBookOrRescheduleAppointmentAction } from "@/app/admin/actions";
 import type {
   Appointment,
@@ -211,7 +212,12 @@ export function AdminBookingModal({
     .filter((b) => b.start_time && b.end_time)
     .map((b) => ({ start_time: b.start_time!, end_time: b.end_time! }));
 
-  // Admin completely bypasses min/max advance notice limits!
+  const colombianHoliday = useMemo(
+    () => getColombianHoliday(selectedDate),
+    [selectedDate]
+  );
+
+  // Admin completely bypasses min/max advance notice limits and Colombian holiday blocks!
   const availableSlots = useMemo(
     () =>
       computeAvailableSlots({
@@ -487,6 +493,14 @@ export function AdminBookingModal({
                 className="w-full rounded-xl border border-border bg-bg/50 py-2 pl-9 pr-3 text-sm text-fg focus:border-accent focus:outline-none"
               />
             </div>
+
+            {colombianHoliday && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+                <strong>Festivo en Colombia ({colombianHoliday.name})</strong>{" "}
+                · Bloqueado para clientas, tú como administradora sí puedes
+                agendar en esta fecha.
+              </div>
+            )}
 
             {selectedMainList.length === 0 ? (
               <p className="rounded-xl border border-border bg-bg/40 p-3 text-xs text-muted-fg">

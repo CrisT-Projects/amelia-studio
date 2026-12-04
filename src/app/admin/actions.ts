@@ -31,10 +31,14 @@ import type {
   AppointmentAddon,
   AppointmentStatus,
   BlockedDate,
+  BorderRadiusStyle,
+  ClientDirectoryEntry,
   CustomThemePreset,
   DiscountType,
+  FontPairingId,
   GlobalAgendaStats,
   Promotion,
+  SeasonalIntensity,
   SeasonalThemeId,
   Service,
   ServiceCategory,
@@ -286,7 +290,7 @@ export async function updateAppointmentStatusAction(
               body: `Tu cita de ${updated.main_service_name} quedó confirmada para el ${formatDateSpanish(
                 updated.appointment_date
               )} a las ${formatTime12h(updated.start_time)}.`,
-              url: "/reservar",
+              url: "/reservar?tab=history",
               tag: `confirmed-${updated.id}`,
             },
             supabase
@@ -308,7 +312,7 @@ export async function updateAppointmentStatusAction(
               body: `Tu cita del ${formatDateSpanish(
                 updated.appointment_date
               )} (${formatTime12h(updated.start_time)}) fue cancelada. Puedes reagendar cuando desees.`,
-              url: "/reservar",
+              url: "/reservar?tab=history",
               tag: `cancelled-${updated.id}`,
             },
             supabase
@@ -573,7 +577,7 @@ export async function adminBookOrRescheduleAppointmentAction(
               body: `Tienes una cita confirmada de ${appt.main_service_name} el ${formatDateSpanish(
                 appt.appointment_date
               )} a las ${formatTime12h(appt.start_time)}.`,
-              url: "/reservar",
+              url: "/reservar?tab=history",
               tag: `admin-booked-${appt.id}`,
             },
             supabase
@@ -589,7 +593,7 @@ export async function adminBookOrRescheduleAppointmentAction(
               body: `Se registró tu cita de ${appt.main_service_name} para el ${formatDateSpanish(
                 appt.appointment_date
               )} a las ${formatTime12h(appt.start_time)}.`,
-              url: "/reservar",
+              url: "/reservar?tab=history",
               tag: `admin-booked-${appt.id}`,
             },
             supabase
@@ -833,7 +837,7 @@ async function broadcastBlockNoticeToClients(
       {
         title: `📅 Aviso de disponibilidad · ${settings.brand_name}`,
         body: blockSummary,
-        url: "/reservar",
+        url: "/reservar?tab=history",
         tag: `block-notice-${Date.now()}`,
       },
       { supabase }
@@ -1450,6 +1454,141 @@ export async function getVisitAnalyticsAction(): Promise<
   }
 }
 
+export async function getClientsDirectoryAction(): Promise<
+  { ok: true; clients: ClientDirectoryEntry[] } | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const [profilesRes, apptsRes, pushRes] = await Promise.all([
+      supabase
+        .from("profiles")
+        .select("id, email, full_name, phone, birth_date, created_at, role")
+        .eq("role", "client")
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("appointments")
+        .select("client_id, client_email, status, total_price, appointment_date")
+        .order("appointment_date", { ascending: false }),
+      supabase.rpc("get_push_subscriptions_for_dispatch", {
+        p_secret: process.env.REMINDER_RPC_SECRET ?? null,
+        p_target_role: "client",
+      }),
+    ]);
+
+    if (profilesRes.error) {
+      return { ok: false, error: profilesRes.error.message };
+    }
+
+    const pushUserIds = new Set<string>(
+      Array.isArray(pushRes.data)
+        ? (pushRes.data as { user_id: string }[]).map((r) => r.user_id)
+        : []
+    );
+
+    const appts = (apptsRes.data ?? []) as {
+      client_id: string;
+      client_email: string;
+      status: AppointmentStatus;
+      total_price: number;
+      appointment_date: string;
+    }[];
+
+    const todayISO = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Bogota",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+
+    const statsByKey = new Map<
+      string,
+      {
+        total: number;
+        completed: number;
+        upcoming: number;
+        spent: number;
+        lastDate: string | null;
+      }
+    >();
+
+    for (const a of appts) {
+      const keys = new Set<string>([a.client_id]);
+      if (a.client_email) keys.add(a.client_email.trim().toLowerCase());
+
+      for (const k of keys) {
+        const curr = statsByKey.get(k) ?? {
+          total: 0,
+          completed: 0,
+          upcoming: 0,
+          spent: 0,
+          lastDate: null,
+        };
+        curr.total += 1;
+        if (a.status === "completed") {
+          curr.completed += 1;
+          curr.spent += Number(a.total_price) || 0;
+        }
+        if (
+          (a.status === "pending" || a.status === "confirmed") &&
+          a.appointment_date >= todayISO
+        ) {
+          curr.upcoming += 1;
+        }
+        if (!curr.lastDate || a.appointment_date > curr.lastDate) {
+          curr.lastDate = a.appointment_date;
+        }
+        statsByKey.set(k, curr);
+      }
+    }
+
+    const profiles = (profilesRes.data ?? []) as {
+      id: string;
+      email: string;
+      full_name: string;
+      phone: string;
+      birth_date: string | null;
+      created_at: string;
+    }[];
+
+    const clients: ClientDirectoryEntry[] = profiles.map((p) => {
+      const st =
+        statsByKey.get(p.id) ??
+        statsByKey.get((p.email || "").trim().toLowerCase()) ?? {
+          total: 0,
+          completed: 0,
+          upcoming: 0,
+          spent: 0,
+          lastDate: null,
+        };
+
+      return {
+        id: p.id,
+        email: p.email || "",
+        full_name: p.full_name || "Sin nombre",
+        phone: p.phone || "",
+        birth_date: p.birth_date ?? null,
+        created_at: p.created_at,
+        totalAppointments: st.total,
+        completedAppointments: st.completed,
+        upcomingAppointments: st.upcoming,
+        totalSpentCompleted: st.spent,
+        lastAppointmentDate: st.lastDate,
+        hasPushEnabled: pushUserIds.has(p.id),
+      };
+    });
+
+    return { ok: true, clients };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : "Error cargando directorio de clientas.",
+    };
+  }
+}
+
 export interface UpdateSiteSettingsInput {
   brand_name: string;
   brand_tagline: string;
@@ -1458,9 +1597,19 @@ export interface UpdateSiteSettingsInput {
   custom_primary: string | null;
   custom_accent: string | null;
   custom_background: string | null;
+  custom_surface?: string | null;
+  custom_foreground?: string | null;
+  font_pairing?: FontPairingId;
+  border_radius?: BorderRadiusStyle;
   saved_custom_themes?: CustomThemePreset[];
   seasonal_theme?: SeasonalThemeId;
   seasonal_banner_text?: string;
+  seasonal_intensity?: SeasonalIntensity;
+  seasonal_start_date?: string | null;
+  seasonal_end_date?: string | null;
+  seasonal_banner_enabled?: boolean;
+  seasonal_banner_bg?: string | null;
+  seasonal_banner_text_color?: string | null;
   currency_code: string;
   currency_locale: string;
   notification_email: string;
@@ -1490,6 +1639,33 @@ export async function updateSiteSettingsAction(
         ? input.seasonal_theme
         : "none";
 
+    const validFonts: FontPairingId[] = [
+      "editorial",
+      "minimal",
+      "modern_chic",
+      "soft_luxe",
+    ];
+    const safeFont: FontPairingId =
+      input.font_pairing && validFonts.includes(input.font_pairing)
+        ? input.font_pairing
+        : "editorial";
+
+    const validRadius: BorderRadiusStyle[] = ["sharp", "soft", "pill"];
+    const safeRadius: BorderRadiusStyle =
+      input.border_radius && validRadius.includes(input.border_radius)
+        ? input.border_radius
+        : "soft";
+
+    const validIntensity: SeasonalIntensity[] = ["subtle", "medium", "festive"];
+    const safeIntensity: SeasonalIntensity =
+      input.seasonal_intensity &&
+      validIntensity.includes(input.seasonal_intensity)
+        ? input.seasonal_intensity
+        : "subtle";
+
+    const cleanDateOrNull = (val?: string | null) =>
+      val && /^\d{4}-\d{2}-\d{2}$/.test(val.trim()) ? val.trim() : null;
+
     const cleanSavedThemes = Array.isArray(input.saved_custom_themes)
       ? input.saved_custom_themes
           .filter(
@@ -1510,8 +1686,18 @@ export async function updateSiteSettingsAction(
       custom_primary: input.custom_primary?.trim() || null,
       custom_accent: input.custom_accent?.trim() || null,
       custom_background: input.custom_background?.trim() || null,
+      custom_surface: input.custom_surface?.trim() || null,
+      custom_foreground: input.custom_foreground?.trim() || null,
+      font_pairing: safeFont,
+      border_radius: safeRadius,
       seasonal_theme: safeSeason,
       seasonal_banner_text: (input.seasonal_banner_text ?? "").trim().slice(0, 180),
+      seasonal_intensity: safeIntensity,
+      seasonal_start_date: cleanDateOrNull(input.seasonal_start_date),
+      seasonal_end_date: cleanDateOrNull(input.seasonal_end_date),
+      seasonal_banner_enabled: input.seasonal_banner_enabled !== false,
+      seasonal_banner_bg: input.seasonal_banner_bg?.trim() || null,
+      seasonal_banner_text_color: input.seasonal_banner_text_color?.trim() || null,
       currency_code: input.currency_code || "COP",
       currency_locale: input.currency_locale || "es-CO",
       notification_email: input.notification_email.trim() || "yosisgamarra@gmail.com",
@@ -1851,7 +2037,7 @@ export async function sendAnnouncementAction(input: {
           body: promoEmailPayload
             ? `${cleanMessage} · Código: ${promoEmailPayload.code} (${promoEmailPayload.discountLabel})`
             : cleanMessage,
-          url: "/reservar",
+          url: "/reservar?tab=history",
           tag: `announcement-${Date.now()}`,
         },
         {

@@ -21,7 +21,7 @@ export async function POST() {
       body: isAdmin
         ? "¡Notificaciones activas! Aquí recibirás alertas de nuevas citas, cambios y cancelaciones."
         : "¡Notificaciones activas! Aquí te avisaremos cuando confirmemos tus citas, recordatorios y promociones.",
-      url: isAdmin ? "/admin" : "/reservar",
+      url: isAdmin ? "/admin" : "/reservar?tab=history",
       tag: "amelia-test-notification",
     }
   );

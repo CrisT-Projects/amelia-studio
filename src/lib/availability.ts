@@ -1,4 +1,5 @@
 import type { BusySlot } from "./types";
+import { getColombianHoliday } from "./colombian-holidays";
 
 export interface TimeSlotOption {
   startTime: string; // HH:MM:SS
@@ -192,8 +193,11 @@ export function computeAvailableSlots(params: {
   const nowTz = getNowInTimezone(timezone);
   const todayIso = nowTz.isoDate;
 
-  // Enforce min/max advance date bounds (admin modal bypasses)
+  // Enforce min/max advance date bounds & Colombian holidays (admin modal bypasses)
   if (!bypassNoticeLimits) {
+    if (getColombianHoliday(selectedDate)) {
+      return [];
+    }
     if (selectedDate < todayIso) {
       return [];
     }

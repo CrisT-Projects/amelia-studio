@@ -1,4 +1,122 @@
-import type { SeasonalThemeId, SiteSettings, ThemePresetId } from "./types";
+import type {
+  BorderRadiusStyle,
+  FontPairingId,
+  SeasonalIntensity,
+  SeasonalThemeId,
+  SiteSettings,
+  ThemePresetId,
+} from "./types";
+import { mixHex, pickReadableTextColor } from "./color-utils";
+
+export interface FontPairingOption {
+  id: FontPairingId;
+  name: string;
+  subtitle: string;
+  displayFont: string;
+  sansFont: string;
+  sampleLabel: string;
+}
+
+export const FONT_PAIRINGS: Record<FontPairingId, FontPairingOption> = {
+  editorial: {
+    id: "editorial",
+    name: "Editorial Serif",
+    subtitle: "Cormorant Garamond + Plus Jakarta Sans",
+    displayFont: '"Cormorant Garamond", Georgia, "Times New Roman", serif',
+    sansFont:
+      '"Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif',
+    sampleLabel: "Elegancia clásica boutique",
+  },
+  minimal: {
+    id: "minimal",
+    name: "Minimal Sans",
+    subtitle: "Plus Jakarta Sans + Inter",
+    displayFont:
+      '"Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif',
+    sansFont: '"Inter", ui-sans-serif, system-ui, -apple-system, sans-serif',
+    sampleLabel: "Limpio, moderno y ligero",
+  },
+  modern_chic: {
+    id: "modern_chic",
+    name: "Moderno Chic",
+    subtitle: "Playfair Display + DM Sans",
+    displayFont: '"Playfair Display", Georgia, serif',
+    sansFont: '"DM Sans", ui-sans-serif, system-ui, -apple-system, sans-serif',
+    sampleLabel: "Alta moda y editorial",
+  },
+  soft_luxe: {
+    id: "soft_luxe",
+    name: "Soft Luxe",
+    subtitle: "Prata + Montserrat",
+    displayFont: '"Prata", Georgia, serif',
+    sansFont:
+      '"Montserrat", ui-sans-serif, system-ui, -apple-system, sans-serif',
+    sampleLabel: "Sofisticación geométrica",
+  },
+};
+
+export interface BorderRadiusOption {
+  id: BorderRadiusStyle;
+  name: string;
+  description: string;
+  cardRadius: string;
+  buttonRadius: string;
+  inputRadius: string;
+}
+
+export const BORDER_RADIUS_STYLES: Record<
+  BorderRadiusStyle,
+  BorderRadiusOption
+> = {
+  sharp: {
+    id: "sharp",
+    name: "Cuadrados",
+    description: "Líneas rectas editoriales y minimalistas.",
+    cardRadius: "6px",
+    buttonRadius: "4px",
+    inputRadius: "4px",
+  },
+  soft: {
+    id: "soft",
+    name: "Suaves / Redondeados",
+    description: "Bordes curvos equilibrados (estilo boutique AMELIA).",
+    cardRadius: "20px",
+    buttonRadius: "12px",
+    inputRadius: "12px",
+  },
+  pill: {
+    id: "pill",
+    name: "Píldora",
+    description: "Tarjetas muy suaves y botones totalmente redondeados.",
+    cardRadius: "28px",
+    buttonRadius: "9999px",
+    inputRadius: "18px",
+  },
+};
+
+export const SEASONAL_INTENSITIES: Record<
+  SeasonalIntensity,
+  { id: SeasonalIntensity; name: string; description: string; count: number }
+> = {
+  subtle: {
+    id: "subtle",
+    name: "Sutil",
+    description: "Destellos muy delicados en el fondo.",
+    count: 4,
+  },
+  medium: {
+    id: "medium",
+    name: "Medio",
+    description: "Balance elegante y perceptible.",
+    count: 8,
+  },
+  festive: {
+    id: "festive",
+    name: "Festivo",
+    description: "Celebración completa dentro de tu paleta.",
+    count: 14,
+  },
+};
 
 export interface SeasonalThemeOption {
   id: SeasonalThemeId;
@@ -185,6 +303,10 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   custom_primary: null,
   custom_accent: null,
   custom_background: null,
+  custom_surface: null,
+  custom_foreground: null,
+  font_pairing: "editorial",
+  border_radius: "soft",
   currency_code: "COP",
   currency_locale: "es-CO",
   notification_email: "yosisgamarra@gmail.com",
@@ -201,20 +323,17 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   saved_custom_themes: [],
   seasonal_theme: "none",
   seasonal_banner_text: "",
+  seasonal_intensity: "subtle",
+  seasonal_start_date: null,
+  seasonal_end_date: null,
+  seasonal_banner_enabled: true,
+  seasonal_banner_bg: null,
+  seasonal_banner_text_color: null,
   updated_at: new Date().toISOString(),
 };
 
 function isHexColor(value: string | null | undefined): value is string {
   return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value.trim());
-}
-
-function getContrastColor(hex: string): string {
-  const clean = hex.replace("#", "");
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.6 ? "#171412" : "#FAF6F0";
 }
 
 export function resolveThemeVariables(
@@ -229,28 +348,64 @@ export function resolveThemeVariables(
   const bg = isHexColor(settings?.custom_background)
     ? settings.custom_background
     : base.bg;
+  const surface = isHexColor(settings?.custom_surface)
+    ? settings.custom_surface
+    : base.surface;
+  const fg = isHexColor(settings?.custom_foreground)
+    ? settings.custom_foreground
+    : base.fg;
   const primary = isHexColor(settings?.custom_primary)
     ? settings.custom_primary
     : base.primary;
   const accent = isHexColor(settings?.custom_accent)
     ? settings.custom_accent
     : base.accent;
+
   const primaryFg = isHexColor(settings?.custom_primary)
-    ? getContrastColor(primary)
+    ? pickReadableTextColor(primary)
     : base.primaryFg;
-  const accentFg = getContrastColor(accent);
+  const accentFg = pickReadableTextColor(accent);
+
+  const surfaceMuted = isHexColor(settings?.custom_surface) || isHexColor(settings?.custom_background)
+    ? mixHex(bg, fg, 0.08)
+    : base.surfaceMuted;
+
+  const mutedFg = isHexColor(settings?.custom_foreground) || isHexColor(settings?.custom_background)
+    ? mixHex(fg, bg, 0.36)
+    : base.mutedFg;
+
+  const border = isHexColor(settings?.custom_background) || isHexColor(settings?.custom_surface)
+    ? mixHex(bg, fg, 0.16)
+    : base.border;
+
+  const fontKey: FontPairingId =
+    settings?.font_pairing && settings.font_pairing in FONT_PAIRINGS
+      ? settings.font_pairing
+      : "editorial";
+  const fonts = FONT_PAIRINGS[fontKey];
+
+  const radiusKey: BorderRadiusStyle =
+    settings?.border_radius && settings.border_radius in BORDER_RADIUS_STYLES
+      ? settings.border_radius
+      : "soft";
+  const radius = BORDER_RADIUS_STYLES[radiusKey];
 
   return {
     "--bg": bg,
-    "--surface": base.surface,
-    "--surface-muted": base.surfaceMuted,
-    "--fg": base.fg,
-    "--muted-fg": base.mutedFg,
+    "--surface": surface,
+    "--surface-muted": surfaceMuted,
+    "--fg": fg,
+    "--muted-fg": mutedFg,
     "--primary": primary,
     "--primary-fg": primaryFg,
     "--accent": accent,
     "--accent-fg": accentFg,
-    "--border": base.border,
+    "--border": border,
+    "--font-display-active": fonts.displayFont,
+    "--font-sans-active": fonts.sansFont,
+    "--ui-card-radius": radius.cardRadius,
+    "--ui-btn-radius": radius.buttonRadius,
+    "--ui-input-radius": radius.inputRadius,
   };
 }
 

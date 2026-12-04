@@ -22,12 +22,41 @@ export type SeasonalThemeId =
   | "halloween"
   | "new_year";
 
+export type FontPairingId =
+  | "editorial"
+  | "minimal"
+  | "modern_chic"
+  | "soft_luxe";
+
+export type BorderRadiusStyle = "sharp" | "soft" | "pill";
+
+export type SeasonalIntensity = "subtle" | "medium" | "festive";
+
 export interface CustomThemePreset {
   id: string;
   name: string;
   background: string;
+  surface?: string;
   primary: string;
   accent: string;
+  foreground?: string;
+  font_pairing?: FontPairingId;
+  border_radius?: BorderRadiusStyle;
+}
+
+export interface ClientDirectoryEntry {
+  id: string;
+  email: string;
+  full_name: string;
+  phone: string;
+  birth_date: string | null;
+  created_at: string;
+  totalAppointments: number;
+  completedAppointments: number;
+  upcomingAppointments: number;
+  totalSpentCompleted: number;
+  lastAppointmentDate: string | null;
+  hasPushEnabled: boolean;
 }
 
 export interface GlobalAgendaStats {
@@ -89,6 +118,10 @@ export interface SiteSettings {
   custom_primary: string | null;
   custom_accent: string | null;
   custom_background: string | null;
+  custom_surface?: string | null;
+  custom_foreground?: string | null;
+  font_pairing?: FontPairingId;
+  border_radius?: BorderRadiusStyle;
   currency_code: string;
   currency_locale: string;
   notification_email: string;
@@ -105,6 +138,12 @@ export interface SiteSettings {
   saved_custom_themes?: CustomThemePreset[];
   seasonal_theme?: SeasonalThemeId;
   seasonal_banner_text?: string;
+  seasonal_intensity?: SeasonalIntensity;
+  seasonal_start_date?: string | null;
+  seasonal_end_date?: string | null;
+  seasonal_banner_enabled?: boolean;
+  seasonal_banner_bg?: string | null;
+  seasonal_banner_text_color?: string | null;
   updated_at: string;
 }
 

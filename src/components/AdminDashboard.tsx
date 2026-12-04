@@ -35,6 +35,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Users,
   X,
   XCircle,
 } from "lucide-react";
@@ -60,6 +61,11 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { AddToCalendarButton } from "@/components/AddToCalendarButton";
 import { AdminAnalyticsPanel } from "@/components/AdminAnalyticsPanel";
 import { AdminBookingModal } from "@/components/AdminBookingModal";
+import {
+  AdminBrandingStudio,
+  type BrandingDraft,
+} from "@/components/AdminBrandingStudio";
+import { AdminClientsPanel } from "@/components/AdminClientsPanel";
 import { AdminPromotionsPanel } from "@/components/AdminPromotionsPanel";
 import { ShareStudioModal } from "@/components/ShareStudioModal";
 import { ServiceSortControl } from "@/components/ServiceSortControl";
@@ -77,6 +83,7 @@ import {
   getAppointmentsByDateAction,
   getAppointmentsByStatusAction,
   getAppointmentsInRangeAction,
+  getClientsDirectoryAction,
   getGlobalAgendaStatsAction,
   getPromotionsAndAnnouncementsAction,
   getVisitAnalyticsAction,
@@ -96,21 +103,20 @@ import type {
   Appointment,
   AppointmentStatus,
   BlockedDate,
-  CustomThemePreset,
+  ClientDirectoryEntry,
   GlobalAgendaStats,
   Profile,
   Promotion,
-  SeasonalThemeId,
   Service,
   ServiceCategory,
   ServiceSortMode,
   SiteSettings,
-  ThemePresetId,
   VisitAnalyticsSummary,
 } from "@/lib/types";
 
 type AdminTab =
   | "agenda"
+  | "clients"
   | "services"
   | "schedule"
   | "promotions"
@@ -119,6 +125,7 @@ type AdminTab =
 
 const ADMIN_TABS: { id: AdminTab; label: string; icon: typeof Calendar }[] = [
   { id: "agenda", label: "Agenda", icon: Calendar },
+  { id: "clients", label: "Clientes", icon: Users },
   { id: "services", label: "Servicios", icon: Scissors },
   { id: "schedule", label: "Horarios y Bloqueos", icon: CalendarOff },
   { id: "promotions", label: "Bonos y Avisos", icon: Gift },
@@ -292,37 +299,39 @@ export function AdminDashboard({
   const [editBlockNotifyClients, setEditBlockNotifyClients] = useState<boolean>(false);
   const [notifyingBlockId, setNotifyingBlockId] = useState<string | null>(null);
 
-  // ==================== BRANDING & THEME STATE ====================
-  const [brandName, setBrandName] = useState(initialSettings.brand_name);
-  const [brandTagline, setBrandTagline] = useState(initialSettings.brand_tagline);
-  const [logoUrl, setLogoUrl] = useState(initialSettings.logo_url);
-  const [themePreset, setThemePreset] = useState<ThemePresetId>(
-    initialSettings.theme_preset
-  );
-  const [customPrimary, setCustomPrimary] = useState(
-    initialSettings.custom_primary ?? ""
-  );
-  const [customAccent, setCustomAccent] = useState(
-    initialSettings.custom_accent ?? ""
-  );
-  const [customBg, setCustomBg] = useState(initialSettings.custom_background ?? "");
-  const [savedCustomThemes, setSavedCustomThemes] = useState<CustomThemePreset[]>(
-    Array.isArray(initialSettings.saved_custom_themes)
+  // ==================== CLIENTS DIRECTORY STATE ====================
+  const [clients, setClients] = useState<ClientDirectoryEntry[]>([]);
+  const [loadingClients, setLoadingClients] = useState(false);
+  const [clientsLoaded, setClientsLoaded] = useState(false);
+
+  // ==================== BRANDING & THEME STUDIO STATE ====================
+  const [brandingDraft, setBrandingDraft] = useState<BrandingDraft>(() => ({
+    brandName: initialSettings.brand_name,
+    brandTagline: initialSettings.brand_tagline,
+    logoUrl: initialSettings.logo_url,
+    themePreset: initialSettings.theme_preset,
+    customBg: initialSettings.custom_background ?? "",
+    customSurface: initialSettings.custom_surface ?? "",
+    customPrimary: initialSettings.custom_primary ?? "",
+    customAccent: initialSettings.custom_accent ?? "",
+    customForeground: initialSettings.custom_foreground ?? "",
+    fontPairing: initialSettings.font_pairing ?? "editorial",
+    borderRadius: initialSettings.border_radius ?? "soft",
+    savedCustomThemes: Array.isArray(initialSettings.saved_custom_themes)
       ? initialSettings.saved_custom_themes
-      : []
-  );
-  const [customThemeName, setCustomThemeName] = useState("");
-  const [seasonalTheme, setSeasonalTheme] = useState<SeasonalThemeId>(
-    initialSettings.seasonal_theme ?? "none"
-  );
-  const [seasonalBannerText, setSeasonalBannerText] = useState(
-    initialSettings.seasonal_banner_text ?? ""
-  );
-  const [currencyCode, setCurrencyCode] = useState(initialSettings.currency_code);
-  const [currencyLocale, setCurrencyLocale] = useState(initialSettings.currency_locale);
-  const [notificationEmail, setNotificationEmail] = useState(
-    initialSettings.notification_email
-  );
+      : [],
+    seasonalTheme: initialSettings.seasonal_theme ?? "none",
+    seasonalBannerText: initialSettings.seasonal_banner_text ?? "",
+    seasonalIntensity: initialSettings.seasonal_intensity ?? "subtle",
+    seasonalStartDate: initialSettings.seasonal_start_date ?? "",
+    seasonalEndDate: initialSettings.seasonal_end_date ?? "",
+    seasonalBannerEnabled: initialSettings.seasonal_banner_enabled !== false,
+    seasonalBannerBg: initialSettings.seasonal_banner_bg ?? "",
+    seasonalBannerTextColor: initialSettings.seasonal_banner_text_color ?? "",
+    currencyCode: initialSettings.currency_code,
+    currencyLocale: initialSettings.currency_locale,
+    notificationEmail: initialSettings.notification_email,
+  }));
   const [uploadingLogo, setUploadingLogo] = useState(false);
 
   const [toast, setToast] = useState<{
@@ -379,38 +388,41 @@ export function AdminDashboard({
 
   const isBrandingDirty = useMemo(() => {
     const savedCustom = JSON.stringify(settings.saved_custom_themes ?? []);
-    const currCustom = JSON.stringify(savedCustomThemes);
+    const currCustom = JSON.stringify(brandingDraft.savedCustomThemes);
     return (
-      brandName !== settings.brand_name ||
-      brandTagline !== settings.brand_tagline ||
-      logoUrl !== settings.logo_url ||
-      themePreset !== settings.theme_preset ||
-      (customPrimary || null) !== (settings.custom_primary || null) ||
-      (customAccent || null) !== (settings.custom_accent || null) ||
-      (customBg || null) !== (settings.custom_background || null) ||
-      currencyCode !== settings.currency_code ||
-      currencyLocale !== settings.currency_locale ||
-      notificationEmail !== settings.notification_email ||
-      seasonalTheme !== (settings.seasonal_theme ?? "none") ||
-      seasonalBannerText !== (settings.seasonal_banner_text ?? "") ||
+      brandingDraft.brandName !== settings.brand_name ||
+      brandingDraft.brandTagline !== settings.brand_tagline ||
+      brandingDraft.logoUrl !== settings.logo_url ||
+      brandingDraft.themePreset !== settings.theme_preset ||
+      (brandingDraft.customPrimary || null) !== (settings.custom_primary || null) ||
+      (brandingDraft.customAccent || null) !== (settings.custom_accent || null) ||
+      (brandingDraft.customBg || null) !== (settings.custom_background || null) ||
+      (brandingDraft.customSurface || null) !== (settings.custom_surface || null) ||
+      (brandingDraft.customForeground || null) !==
+        (settings.custom_foreground || null) ||
+      brandingDraft.fontPairing !== (settings.font_pairing ?? "editorial") ||
+      brandingDraft.borderRadius !== (settings.border_radius ?? "soft") ||
+      brandingDraft.currencyCode !== settings.currency_code ||
+      brandingDraft.currencyLocale !== settings.currency_locale ||
+      brandingDraft.notificationEmail !== settings.notification_email ||
+      brandingDraft.seasonalTheme !== (settings.seasonal_theme ?? "none") ||
+      brandingDraft.seasonalBannerText !==
+        (settings.seasonal_banner_text ?? "") ||
+      brandingDraft.seasonalIntensity !==
+        (settings.seasonal_intensity ?? "subtle") ||
+      (brandingDraft.seasonalStartDate || null) !==
+        (settings.seasonal_start_date || null) ||
+      (brandingDraft.seasonalEndDate || null) !==
+        (settings.seasonal_end_date || null) ||
+      brandingDraft.seasonalBannerEnabled !==
+        (settings.seasonal_banner_enabled !== false) ||
+      (brandingDraft.seasonalBannerBg || null) !==
+        (settings.seasonal_banner_bg || null) ||
+      (brandingDraft.seasonalBannerTextColor || null) !==
+        (settings.seasonal_banner_text_color || null) ||
       currCustom !== savedCustom
     );
-  }, [
-    brandName,
-    brandTagline,
-    logoUrl,
-    themePreset,
-    customPrimary,
-    customAccent,
-    customBg,
-    currencyCode,
-    currencyLocale,
-    notificationEmail,
-    seasonalTheme,
-    seasonalBannerText,
-    savedCustomThemes,
-    settings,
-  ]);
+  }, [brandingDraft, settings]);
 
   const isBlockEditDirty = useMemo(() => {
     if (!editingBlockId) return false;
@@ -504,9 +516,24 @@ export function AdminDashboard({
     setLoadingPromos(false);
   }
 
+  async function loadClients() {
+    setLoadingClients(true);
+    const res = await getClientsDirectoryAction();
+    if (res.ok) {
+      setClients(res.clients);
+      setClientsLoaded(true);
+    } else {
+      notify("error", res.error);
+    }
+    setLoadingClients(false);
+  }
+
   function handleSelectTab(tab: AdminTab) {
     setActiveTab(tab);
     setMobileNavOpen(false);
+    if (tab === "clients" && !clientsLoaded && !loadingClients) {
+      loadClients();
+    }
     if (tab === "analytics" && !analytics && !loadingAnalytics) {
       loadAnalytics();
     }
@@ -515,26 +542,25 @@ export function AdminDashboard({
     }
   }
 
-  function previewTheme(partial: Partial<SiteSettings>) {
-    const merged: Partial<SiteSettings> = {
-      theme_preset: partial.theme_preset ?? themePreset,
-      custom_primary:
-        partial.custom_primary !== undefined
-          ? partial.custom_primary
-          : customPrimary || null,
-      custom_accent:
-        partial.custom_accent !== undefined
-          ? partial.custom_accent
-          : customAccent || null,
-      custom_background:
-        partial.custom_background !== undefined
-          ? partial.custom_background
-          : customBg || null,
-    };
-    const vars = resolveThemeVariables(merged);
+  function applyLiveThemeFromSettings(partial: Partial<SiteSettings>) {
+    const vars = resolveThemeVariables(partial);
     const root = document.documentElement;
     Object.entries(vars).forEach(([key, value]) => {
       root.style.setProperty(key, value);
+    });
+    root.dataset.uiRadius = partial.border_radius ?? "soft";
+  }
+
+  function applyLiveThemeFromDraft(nextDraft: BrandingDraft) {
+    applyLiveThemeFromSettings({
+      theme_preset: nextDraft.themePreset,
+      custom_background: nextDraft.customBg || null,
+      custom_surface: nextDraft.customSurface || null,
+      custom_primary: nextDraft.customPrimary || null,
+      custom_accent: nextDraft.customAccent || null,
+      custom_foreground: nextDraft.customForeground || null,
+      font_pairing: nextDraft.fontPairing,
+      border_radius: nextDraft.borderRadius,
     });
   }
 
@@ -1173,10 +1199,10 @@ export function AdminDashboard({
         data: { publicUrl },
       } = supabase.storage.from("brand-assets").getPublicUrl(filePath);
 
-      setLogoUrl(publicUrl);
+      setBrandingDraft((prev) => ({ ...prev, logoUrl: publicUrl }));
       notify(
         "success",
-        'Logo cargado. Haz clic en "Guardar marca y tema" para aplicarlo.'
+        'Logo cargado. Puedes extraer su paleta o confirmar en "Guardar y publicar marca y tema".'
       );
     } catch {
       notify("error", "No se pudo subir la imagen.");
@@ -1185,64 +1211,40 @@ export function AdminDashboard({
     }
   }
 
-  function handleSaveCustomThemePreset() {
-    const trimmedName =
-      customThemeName.trim() || `Mi tema ${savedCustomThemes.length + 1}`;
-    const basePreset = THEME_PRESETS[themePreset];
-    const nextPreset: CustomThemePreset = {
-      id: `custom-${Date.now()}`,
-      name: trimmedName,
-      background: customBg || basePreset.bg,
-      primary: customPrimary || basePreset.primary,
-      accent: customAccent || basePreset.accent,
-    };
-    setSavedCustomThemes((prev) => [...prev, nextPreset]);
-    setCustomThemeName("");
-    notify(
-      "success",
-      `Tema "${trimmedName}" agregado a tus temas guardados. Confirma en "Guardar y publicar marca y tema" para almacenarlo.`
-    );
-  }
-
-  function handleApplyCustomThemePreset(preset: CustomThemePreset) {
-    setCustomBg(preset.background);
-    setCustomPrimary(preset.primary);
-    setCustomAccent(preset.accent);
-    previewTheme({
-      theme_preset: themePreset,
-      custom_background: preset.background,
-      custom_primary: preset.primary,
-      custom_accent: preset.accent,
-    });
-  }
-
-  function handleDeleteCustomThemePreset(presetId: string) {
-    setSavedCustomThemes((prev) => prev.filter((item) => item.id !== presetId));
-  }
-
   function handleSaveBranding(e: React.FormEvent) {
     e.preventDefault();
     if (!isBrandingDirty) return;
 
     requestSaveConfirmation(
       "Guardar y publicar marca y tema",
-      "¿Confirmas que deseas guardar los cambios de marca, paleta de colores, temas guardados y temporada en la vista de clientas?",
+      "¿Confirmas que deseas guardar los cambios de identidad, 5 colores, tipografía, estilo de bordes, temas guardados y temporada en la vista de clientas?",
       () => {
         startTransition(async () => {
           const res = await updateSiteSettingsAction({
-            brand_name: brandName,
-            brand_tagline: brandTagline,
-            logo_url: logoUrl,
-            theme_preset: themePreset,
-            custom_primary: customPrimary || null,
-            custom_accent: customAccent || null,
-            custom_background: customBg || null,
-            saved_custom_themes: savedCustomThemes,
-            seasonal_theme: seasonalTheme,
-            seasonal_banner_text: seasonalBannerText,
-            currency_code: currencyCode,
-            currency_locale: currencyLocale,
-            notification_email: notificationEmail,
+            brand_name: brandingDraft.brandName,
+            brand_tagline: brandingDraft.brandTagline,
+            logo_url: brandingDraft.logoUrl,
+            theme_preset: brandingDraft.themePreset,
+            custom_primary: brandingDraft.customPrimary || null,
+            custom_accent: brandingDraft.customAccent || null,
+            custom_background: brandingDraft.customBg || null,
+            custom_surface: brandingDraft.customSurface || null,
+            custom_foreground: brandingDraft.customForeground || null,
+            font_pairing: brandingDraft.fontPairing,
+            border_radius: brandingDraft.borderRadius,
+            saved_custom_themes: brandingDraft.savedCustomThemes,
+            seasonal_theme: brandingDraft.seasonalTheme,
+            seasonal_banner_text: brandingDraft.seasonalBannerText,
+            seasonal_intensity: brandingDraft.seasonalIntensity,
+            seasonal_start_date: brandingDraft.seasonalStartDate || null,
+            seasonal_end_date: brandingDraft.seasonalEndDate || null,
+            seasonal_banner_enabled: brandingDraft.seasonalBannerEnabled,
+            seasonal_banner_bg: brandingDraft.seasonalBannerBg || null,
+            seasonal_banner_text_color:
+              brandingDraft.seasonalBannerTextColor || null,
+            currency_code: brandingDraft.currencyCode,
+            currency_locale: brandingDraft.currencyLocale,
+            notification_email: brandingDraft.notificationEmail,
             work_start_time: workStart,
             work_end_time: workEnd,
             slot_interval_minutes: slotInterval,
@@ -1254,13 +1256,37 @@ export function AdminDashboard({
           }
 
           setSettings(res.settings);
-          setSavedCustomThemes(res.settings.saved_custom_themes ?? []);
-          setSeasonalTheme(res.settings.seasonal_theme ?? "none");
-          setSeasonalBannerText(res.settings.seasonal_banner_text ?? "");
-          previewTheme(res.settings);
+          setBrandingDraft({
+            brandName: res.settings.brand_name,
+            brandTagline: res.settings.brand_tagline,
+            logoUrl: res.settings.logo_url,
+            themePreset: res.settings.theme_preset,
+            customBg: res.settings.custom_background ?? "",
+            customSurface: res.settings.custom_surface ?? "",
+            customPrimary: res.settings.custom_primary ?? "",
+            customAccent: res.settings.custom_accent ?? "",
+            customForeground: res.settings.custom_foreground ?? "",
+            fontPairing: res.settings.font_pairing ?? "editorial",
+            borderRadius: res.settings.border_radius ?? "soft",
+            savedCustomThemes: res.settings.saved_custom_themes ?? [],
+            seasonalTheme: res.settings.seasonal_theme ?? "none",
+            seasonalBannerText: res.settings.seasonal_banner_text ?? "",
+            seasonalIntensity: res.settings.seasonal_intensity ?? "subtle",
+            seasonalStartDate: res.settings.seasonal_start_date ?? "",
+            seasonalEndDate: res.settings.seasonal_end_date ?? "",
+            seasonalBannerEnabled:
+              res.settings.seasonal_banner_enabled !== false,
+            seasonalBannerBg: res.settings.seasonal_banner_bg ?? "",
+            seasonalBannerTextColor:
+              res.settings.seasonal_banner_text_color ?? "",
+            currencyCode: res.settings.currency_code,
+            currencyLocale: res.settings.currency_locale,
+            notificationEmail: res.settings.notification_email,
+          });
+          applyLiveThemeFromSettings(res.settings);
           notify(
             "success",
-            "¡Identidad de marca, temas y temporada guardados y publicados!"
+            "¡Identidad de marca, diseño visual y temporada guardados y publicados!"
           );
           router.refresh();
         });
@@ -1451,9 +1477,10 @@ export function AdminDashboard({
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-3.5">
           <BrandMark
             settings={{
-              brand_name: brandName || settings.brand_name,
-              brand_tagline: brandTagline || settings.brand_tagline,
-              logo_url: logoUrl || settings.logo_url,
+              brand_name: brandingDraft.brandName || settings.brand_name,
+              brand_tagline:
+                brandingDraft.brandTagline || settings.brand_tagline,
+              logo_url: brandingDraft.logoUrl || settings.logo_url,
             }}
             size="sm"
           />
@@ -3222,6 +3249,16 @@ export function AdminDashboard({
           </section>
         )}
 
+        {/* ==================== TAB: CLIENTS DIRECTORY ==================== */}
+        {activeTab === "clients" && (
+          <AdminClientsPanel
+            clients={clients}
+            loading={loadingClients}
+            settings={settings}
+            onRefresh={loadClients}
+          />
+        )}
+
         {/* ==================== TAB 4: PROMOTIONS, VOUCHERS & ANNOUNCEMENTS ==================== */}
         {activeTab === "promotions" && (
           <AdminPromotionsPanel
@@ -3248,455 +3285,23 @@ export function AdminDashboard({
           />
         )}
 
-        {/* ==================== TAB 5: BRANDING & VISUAL THEME ==================== */}
+        {/* ==================== TAB 6: ADVANCED BRANDING & THEME STUDIO ==================== */}
         {activeTab === "branding" && (
-          <form onSubmit={handleSaveBranding} className="mt-6 space-y-6 sm:mt-8">
-            <div className="grid gap-6 lg:grid-cols-12">
-              <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-5 lg:col-span-6">
-                <div>
-                  <h2 className="font-display text-2xl font-semibold text-fg">
-                    Identidad y Logo
-                  </h2>
-                  <p className="mt-1 text-xs text-muted-fg">
-                    Cambia el nombre, subtítulo o sube un nuevo logo cuando
-                    quieras.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-4">
-                  <div className="h-20 w-20 overflow-hidden rounded-2xl border border-border bg-surface-muted shadow-xs">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={logoUrl || "/amelia-logo.jpg"}
-                      alt="Vista previa del logo"
-                      className="h-full w-full object-cover"
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap gap-2">
-                      <label className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-medium text-primary-fg hover:opacity-90 cursor-pointer">
-                        {uploadingLogo ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Upload className="h-3.5 w-3.5" />
-                        )}
-                        Subir logo
-                        <input
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                          onChange={handleLogoUpload}
-                          className="hidden"
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setLogoUrl("/amelia-logo.jpg")}
-                        className="inline-flex items-center gap-1 rounded-xl border border-border px-3 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        Original
-                      </button>
-                    </div>
-                    <p className="text-[11px] text-muted-fg">
-                      PNG, JPG, WebP o SVG · Máx. 5 MB
-                    </p>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-muted-fg">
-                    Nombre de la marca
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={brandName}
-                    onChange={(e) => setBrandName(e.target.value)}
-                    className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-muted-fg">
-                    Slogan / Subtítulo
-                  </label>
-                  <input
-                    type="text"
-                    value={brandTagline}
-                    onChange={(e) => setBrandTagline(e.target.value)}
-                    className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
-                  />
-                </div>
-
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-muted-fg">
-                      Moneda de precios
-                    </label>
-                    <select
-                      value={currencyCode}
-                      onChange={(e) => {
-                        const chosen = CURRENCY_OPTIONS.find(
-                          (c) => c.code === e.target.value
-                        );
-                        setCurrencyCode(e.target.value);
-                        if (chosen) setCurrencyLocale(chosen.locale);
-                      }}
-                      className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
-                    >
-                      {CURRENCY_OPTIONS.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-muted-fg">
-                      Correo de alertas
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={notificationEmail}
-                      onChange={(e) => setNotificationEmail(e.target.value)}
-                      className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-5 lg:col-span-6">
-                <div>
-                  <h2 className="font-display text-2xl font-semibold text-fg">
-                    Tema Visual
-                  </h2>
-                  <p className="mt-1 text-xs text-muted-fg">
-                    Vista previa en vivo al tocar cualquier paleta.
-                  </p>
-                </div>
-
-                <div className="grid gap-2.5">
-                  {Object.values(THEME_PRESETS).map((preset) => {
-                    const selected = themePreset === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          setThemePreset(preset.id);
-                          setCustomPrimary("");
-                          setCustomAccent("");
-                          setCustomBg("");
-                          previewTheme({
-                            theme_preset: preset.id,
-                            custom_primary: null,
-                            custom_accent: null,
-                            custom_background: null,
-                          });
-                        }}
-                        className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
-                          selected
-                            ? "border-accent bg-accent/10 ring-2 ring-accent/20"
-                            : "border-border bg-bg/30 hover:bg-surface-muted/40"
-                        }`}
-                      >
-                        <div>
-                          <p className="text-sm font-semibold text-fg">
-                            {preset.name}
-                          </p>
-                          <p className="text-xs text-muted-fg">
-                            {preset.description}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {preset.swatches.map((hex) => (
-                            <span
-                              key={hex}
-                              className="h-6 w-6 rounded-full border border-black/15 shadow-2xs"
-                              style={{ backgroundColor: hex }}
-                            />
-                          ))}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="rounded-2xl border border-border bg-bg/40 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-muted-fg">
-                      Colores personalizados
-                    </p>
-                    {(customPrimary || customAccent || customBg) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCustomPrimary("");
-                          setCustomAccent("");
-                          setCustomBg("");
-                          previewTheme({
-                            theme_preset: themePreset,
-                            custom_primary: null,
-                            custom_accent: null,
-                            custom_background: null,
-                          });
-                        }}
-                        className="text-xs underline text-muted-fg hover:text-fg cursor-pointer"
-                      >
-                        Restablecer
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-3">
-                    <label className="space-y-1 text-xs text-muted-fg">
-                      <span>Fondo</span>
-                      <input
-                        type="color"
-                        value={customBg || THEME_PRESETS[themePreset].bg}
-                        onChange={(e) => {
-                          setCustomBg(e.target.value);
-                          previewTheme({ custom_background: e.target.value });
-                        }}
-                        className="h-9 w-full cursor-pointer rounded-lg border border-border bg-surface p-1"
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs text-muted-fg">
-                      <span>Principal</span>
-                      <input
-                        type="color"
-                        value={
-                          customPrimary || THEME_PRESETS[themePreset].primary
-                        }
-                        onChange={(e) => {
-                          setCustomPrimary(e.target.value);
-                          previewTheme({ custom_primary: e.target.value });
-                        }}
-                        className="h-9 w-full cursor-pointer rounded-lg border border-border bg-surface p-1"
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs text-muted-fg">
-                      <span>Acento</span>
-                      <input
-                        type="color"
-                        value={customAccent || THEME_PRESETS[themePreset].accent}
-                        onChange={(e) => {
-                          setCustomAccent(e.target.value);
-                          previewTheme({ custom_accent: e.target.value });
-                        }}
-                        className="h-9 w-full cursor-pointer rounded-lg border border-border bg-surface p-1"
-                      />
-                    </label>
-                  </div>
-
-                  {/* Guardar tema personalizado */}
-                  <div className="flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row">
-                    <input
-                      type="text"
-                      value={customThemeName}
-                      onChange={(e) => setCustomThemeName(e.target.value)}
-                      placeholder="Nombre del tema (ej. Dorado Navideño)"
-                      maxLength={40}
-                      className="flex-1 rounded-xl border border-border bg-surface px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleSaveCustomThemePreset}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-fg hover:opacity-90 transition cursor-pointer shrink-0"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Guardar en mis temas
-                    </button>
-                  </div>
-
-                  {savedCustomThemes.length > 0 && (
-                    <div className="space-y-2 border-t border-border/60 pt-3">
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
-                        Mis temas guardados ({savedCustomThemes.length})
-                      </p>
-                      <div className="grid gap-2">
-                        {savedCustomThemes.map((saved) => {
-                          const active =
-                            customBg.toLowerCase() ===
-                              saved.background.toLowerCase() &&
-                            customPrimary.toLowerCase() ===
-                              saved.primary.toLowerCase() &&
-                            customAccent.toLowerCase() ===
-                              saved.accent.toLowerCase();
-                          return (
-                            <div
-                              key={saved.id}
-                              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition ${
-                                active
-                                  ? "border-accent bg-accent/10 ring-1 ring-accent/25"
-                                  : "border-border bg-surface hover:border-accent/50"
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleApplyCustomThemePreset(saved)
-                                }
-                                className="flex flex-1 items-center justify-between gap-2 text-left min-w-0 cursor-pointer"
-                              >
-                                <span className="truncate text-xs font-semibold text-fg">
-                                  {saved.name}
-                                </span>
-                                <span className="flex items-center gap-1 shrink-0">
-                                  {[
-                                    saved.background,
-                                    saved.primary,
-                                    saved.accent,
-                                  ].map((hex, idx) => (
-                                    <span
-                                      key={`${saved.id}-${idx}`}
-                                      className="h-4 w-4 rounded-full border border-black/15"
-                                      style={{ backgroundColor: hex }}
-                                    />
-                                  ))}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleDeleteCustomThemePreset(saved.id)
-                                }
-                                title="Eliminar tema guardado"
-                                className="rounded-lg p-1.5 text-muted-fg hover:bg-rose-50 hover:text-rose-700 cursor-pointer shrink-0"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Seasonal Themes (Boutique, strictly within studio color palette) */}
-            <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-accent">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Ambientación por Temporada
-                  </div>
-                  <h2 className="mt-1 font-display text-2xl font-semibold text-fg">
-                    Tema de Temporada (Vista Clienta)
-                  </h2>
-                  <p className="mt-1 text-xs text-muted-fg max-w-2xl">
-                    Publica una ambientación boutique de temporada en la vista
-                    de tus clientas (inicio, login y reservas) sin salirte nunca
-                    de tu paleta de colores actual.
-                  </p>
-                </div>
-                {seasonalTheme !== "none" && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-3 py-1 text-xs font-semibold text-accent">
-                    {SEASONAL_THEMES[seasonalTheme].emoji}{" "}
-                    {SEASONAL_THEMES[seasonalTheme].name}
-                  </span>
-                )}
-              </div>
-
-              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                {Object.values(SEASONAL_THEMES).map((season) => {
-                  const selected = seasonalTheme === season.id;
-                  return (
-                    <button
-                      key={season.id}
-                      type="button"
-                      onClick={() => setSeasonalTheme(season.id)}
-                      className={`flex flex-col gap-1.5 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
-                        selected
-                          ? "border-accent bg-accent/10 ring-2 ring-accent/20"
-                          : "border-border bg-bg/35 hover:border-accent/45 hover:bg-surface-muted/40"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-fg">
-                          {season.emoji ? `${season.emoji} ` : ""}
-                          {season.name}
-                        </span>
-                        <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-muted-fg">
-                          {season.badge}
-                        </span>
-                      </div>
-                      <p className="text-xs text-muted-fg leading-relaxed">
-                        {season.description}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {seasonalTheme !== "none" && (
-                <div className="space-y-3 rounded-2xl border border-accent/25 bg-bg/40 p-4">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-muted-fg">
-                      Mensaje de la cinta de temporada (opcional — se adapta a
-                      tu paleta)
-                    </label>
-                    <input
-                      type="text"
-                      value={seasonalBannerText}
-                      onChange={(e) => setSeasonalBannerText(e.target.value)}
-                      placeholder={SEASONAL_THEMES[seasonalTheme].defaultBanner}
-                      maxLength={140}
-                      className="w-full rounded-xl border border-border bg-surface px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
-                    />
-                  </div>
-
-                  {/* Live Client Preview Ribbon */}
-                  <div className="space-y-1.5">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-fg">
-                      Vista previa en la página de tus clientas
-                    </p>
-                    <div className="overflow-hidden rounded-xl border border-accent/25 bg-primary px-4 py-2.5 text-center text-xs font-medium text-primary-fg shadow-2xs">
-                      <span className="mr-1.5 text-accent">
-                        {SEASONAL_THEMES[seasonalTheme].symbols[0]}
-                      </span>
-                      {seasonalBannerText.trim() ||
-                        SEASONAL_THEMES[seasonalTheme].defaultBanner}
-                      <span className="ml-1.5 text-accent">
-                        {SEASONAL_THEMES[seasonalTheme].symbols[1]}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-3">
-              {isBrandingDirty ? (
-                <>
-                  <span className="text-xs font-medium text-accent">
-                    Tienes cambios pendientes por guardar
-                  </span>
-                  <button
-                    type="submit"
-                    disabled={isPending}
-                    className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-accent px-6 py-3 text-sm font-semibold text-accent-fg shadow-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                  >
-                    {isPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="h-4 w-4" />
-                    )}
-                    Guardar y publicar marca y tema
-                  </button>
-                </>
-              ) : (
-                <span className="text-xs text-muted-fg">
-                  Sin cambios pendientes por guardar
-                </span>
-              )}
-            </div>
-          </form>
+          <AdminBrandingStudio
+            draft={brandingDraft}
+            onChange={(patch) =>
+              setBrandingDraft((prev) => ({ ...prev, ...patch }))
+            }
+            onPreviewLive={applyLiveThemeFromDraft}
+            onLogoUpload={handleLogoUpload}
+            uploadingLogo={uploadingLogo}
+            isDirty={isBrandingDirty}
+            isPending={isPending}
+            onSubmit={handleSaveBranding}
+            onNotify={notify}
+            sampleServices={services}
+            settings={settings}
+          />
         )}
       </main>
 
@@ -3718,8 +3323,8 @@ export function AdminDashboard({
       <ShareStudioModal
         open={shareModalOpen}
         onClose={() => setShareModalOpen(false)}
-        brandName={brandName || settings.brand_name}
-        brandTagline={brandTagline || settings.brand_tagline}
+        brandName={brandingDraft.brandName || settings.brand_name}
+        brandTagline={brandingDraft.brandTagline || settings.brand_tagline}
       />
 
       {/* Explicit Save Confirmation Modal */}

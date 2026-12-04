@@ -1,4 +1,4 @@
-const CACHE_NAME = "amelia-studio-pwa-v2";
+const CACHE_NAME = "amelia-studio-pwa-v3";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
@@ -82,9 +82,14 @@ self.addEventListener("notificationclick", (event) => {
         for (const client of clientList) {
           if ("focus" in client) {
             const clientUrl = new URL(client.url);
+            const targetFull = new URL(targetUrl, self.location.origin);
             if (clientUrl.origin === self.location.origin) {
-              if ("navigate" in client && clientUrl.pathname !== targetUrl) {
-                return client.navigate(targetUrl).then((c) => c?.focus());
+              if (
+                "navigate" in client &&
+                (clientUrl.pathname !== targetFull.pathname ||
+                  clientUrl.search !== targetFull.search)
+              ) {
+                return client.navigate(targetFull.href).then((c) => c?.focus());
               }
               return client.focus();
             }

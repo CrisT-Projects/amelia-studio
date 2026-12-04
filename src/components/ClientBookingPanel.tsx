@@ -39,6 +39,7 @@ import {
   formatMainServicesSummary,
   sortServicesList,
 } from "@/lib/service-sort";
+import { getColombianHoliday } from "@/lib/colombian-holidays";
 import { BrandMark } from "@/components/BrandMark";
 import { StatusBadge } from "@/components/StatusBadge";
 import { AddToCalendarButton } from "@/components/AddToCalendarButton";
@@ -179,6 +180,16 @@ export function ClientBookingPanel({
   } | null>(null);
   const [isPending, startTransition] = useTransition();
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+
+  // Keep tab synced when navigating via push notification (?tab=history)
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  const colombianHoliday = useMemo(
+    () => getColombianHoliday(selectedDate),
+    [selectedDate]
+  );
 
   // Close mobile dropdown on outside click
   useEffect(() => {
@@ -1486,6 +1497,19 @@ export function ClientBookingPanel({
                         <p className="mt-0.5 text-xs opacity-90">
                           Solo se permite agendar hasta con {maxAdvanceDays}{" "}
                           días de anticipación (hasta el {maxDateISO}).
+                        </p>
+                      </div>
+                    </div>
+                  ) : colombianHoliday ? (
+                    <div className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs sm:text-sm text-amber-950">
+                      <Ban className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+                      <div>
+                        <p className="font-semibold">
+                          Día festivo en Colombia · {colombianHoliday.name}
+                        </p>
+                        <p className="mt-0.5 text-xs opacity-90">
+                          No hay reservas habilitadas para clientas en días
+                          festivos. Por favor selecciona otra fecha disponible.
                         </p>
                       </div>
                     </div>

@@ -14,6 +14,7 @@ import {
 } from "@/lib/availability";
 import { formatCurrency, formatDuration } from "@/lib/themes";
 import { formatMainServicesSummary } from "@/lib/service-sort";
+import { getColombianHoliday } from "@/lib/colombian-holidays";
 import {
   sendAdminBookingCancelledEmail,
   sendAppointmentModifiedAdminEmail,
@@ -372,6 +373,14 @@ export async function createAppointmentAction(
       };
     }
 
+    const holiday = getColombianHoliday(input.appointmentDate);
+    if (holiday) {
+      return {
+        ok: false,
+        error: `El ${formatDateSpanish(input.appointmentDate)} es día festivo en Colombia (${holiday.name}). Por favor elige otra fecha disponible.`,
+      };
+    }
+
     const { data: inserted, error: insertError } = await supabase
       .from("appointments")
       .insert({
@@ -677,6 +686,14 @@ export async function updateOwnAppointmentAction(
       return {
         ok: false,
         error: `Solo se permite programar hasta con ${maxDays} días de anticipación.`,
+      };
+    }
+
+    const holiday = getColombianHoliday(input.appointmentDate);
+    if (holiday) {
+      return {
+        ok: false,
+        error: `El ${formatDateSpanish(input.appointmentDate)} es día festivo en Colombia (${holiday.name}). Por favor elige otra fecha disponible.`,
       };
     }
 

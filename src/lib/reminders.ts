@@ -95,7 +95,7 @@ export async function dispatchDueReminders(params?: {
           body: `Tu cita de ${appt.main_service_name} es el ${formatDateSpanish(
             appt.appointment_date
           )} a las ${formatTime12h(appt.start_time)}. ¡Te esperamos!`,
-          url: "/reservar",
+          url: "/reservar?tab=history",
           tag: `reminder-${appt.id}`,
         },
         supabase
