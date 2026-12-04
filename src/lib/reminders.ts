@@ -3,6 +3,8 @@ import {
   type SupabaseClient,
 } from "@supabase/supabase-js";
 import { sendAppointmentReminderEmail } from "@/lib/email";
+import { sendPushToUser } from "@/lib/push";
+import { formatDateSpanish, formatTime12h } from "@/lib/availability";
 import { DEFAULT_SITE_SETTINGS } from "@/lib/themes";
 import type { Appointment, AppointmentAddon, SiteSettings } from "@/lib/types";
 
@@ -62,29 +64,43 @@ export async function dispatchDueReminders(params?: {
   let failed = 0;
 
   for (const appt of dueAppointments) {
-    const res = await sendAppointmentReminderEmail({
-      id: appt.id,
-      brandName: settings.brand_name,
-      clientName: appt.client_name,
-      clientEmail: appt.client_email,
-      appointmentDate: appt.appointment_date,
-      startTime: appt.start_time,
-      endTime: appt.end_time,
-      mainServiceName: appt.main_service_name,
-      mainServicePrice: Number(appt.main_service_price),
-      mainServiceDuration: appt.main_service_duration,
-      addons: Array.isArray(appt.addons)
-        ? (appt.addons as AppointmentAddon[])
-        : [],
-      totalDurationMinutes: appt.total_duration_minutes,
-      totalPrice: Number(appt.total_price),
-      currencyCode: settings.currency_code,
-      currencyLocale: settings.currency_locale,
-      notes: appt.notes,
-      studioReplyTo: settings.notification_email,
-      timezone: settings.studio_timezone || "America/Bogota",
-      hoursBefore: settings.reminder_hours_before,
-    });
+    const [res] = await Promise.all([
+      sendAppointmentReminderEmail({
+        id: appt.id,
+        brandName: settings.brand_name,
+        clientName: appt.client_name,
+        clientEmail: appt.client_email,
+        appointmentDate: appt.appointment_date,
+        startTime: appt.start_time,
+        endTime: appt.end_time,
+        mainServiceName: appt.main_service_name,
+        mainServicePrice: Number(appt.main_service_price),
+        mainServiceDuration: appt.main_service_duration,
+        addons: Array.isArray(appt.addons)
+          ? (appt.addons as AppointmentAddon[])
+          : [],
+        totalDurationMinutes: appt.total_duration_minutes,
+        totalPrice: Number(appt.total_price),
+        currencyCode: settings.currency_code,
+        currencyLocale: settings.currency_locale,
+        notes: appt.notes,
+        studioReplyTo: settings.notification_email,
+        timezone: settings.studio_timezone || "America/Bogota",
+        hoursBefore: settings.reminder_hours_before,
+      }),
+      sendPushToUser(
+        { userId: appt.client_id, email: appt.client_email },
+        {
+          title: `⏰ Recordatorio · ${settings.brand_name}`,
+          body: `Tu cita de ${appt.main_service_name} es el ${formatDateSpanish(
+            appt.appointment_date
+          )} a las ${formatTime12h(appt.start_time)}. ¡Te esperamos!`,
+          url: "/reservar",
+          tag: `reminder-${appt.id}`,
+        },
+        supabase
+      ),
+    ]);
 
     if (res.sent) {
       sent += 1;

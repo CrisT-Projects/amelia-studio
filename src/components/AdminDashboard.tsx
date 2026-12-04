@@ -63,6 +63,7 @@ import { AdminBookingModal } from "@/components/AdminBookingModal";
 import { AdminPromotionsPanel } from "@/components/AdminPromotionsPanel";
 import { ShareStudioModal } from "@/components/ShareStudioModal";
 import { ServiceSortControl } from "@/components/ServiceSortControl";
+import { PushNotificationToggle } from "@/components/PushNotificationToggle";
 import {
   AdminAgendaCalendar,
   getRangeForCalendar,
@@ -1459,6 +1460,8 @@ export function AdminDashboard({
 
           {/* Desktop Account Controls */}
           <div className="hidden sm:flex items-center gap-2.5">
+            <PushNotificationToggle onFeedback={notify} />
+
             <button
               type="button"
               onClick={() => setShareModalOpen(true)}
@@ -1488,7 +1491,8 @@ export function AdminDashboard({
           </div>
 
           {/* Mobile Compact Actions */}
-          <div ref={mobileAccountRef} className="relative flex items-center gap-2 sm:hidden">
+          <div ref={mobileAccountRef} className="relative flex items-center gap-1.5 sm:hidden">
+            <PushNotificationToggle compact onFeedback={notify} />
             <button
               type="button"
               onClick={openNewBookingModal}

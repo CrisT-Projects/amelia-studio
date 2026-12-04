@@ -24,6 +24,7 @@ import {
   sendPromotionalAnnouncementEmail,
   type AppointmentChangeItem,
 } from "@/lib/email";
+import { sendPushToAdmins } from "@/lib/push";
 import type {
   Appointment,
   AppointmentAddon,
@@ -446,6 +447,14 @@ export async function createAppointmentAction(
         ...sharedDetails,
         studioReplyTo: settings.notification_email,
       }),
+      sendPushToAdmins({
+        title: `✨ Nueva solicitud de cita`,
+        body: `${profile.full_name || profile.email} · ${formatDateSpanish(
+          input.appointmentDate
+        )} (${formatTime12h(normalizedStart)}) · ${summaryMainName}`,
+        url: "/admin",
+        tag: `new-booking-${inserted.id}`,
+      }),
     ]);
 
     revalidatePath("/reservar");
@@ -828,6 +837,16 @@ export async function updateOwnAppointmentAction(
         ...sharedDetails,
         studioReplyTo: settings.notification_email,
       }),
+      sendPushToAdmins({
+        title: wasConfirmed
+          ? "✏️ Cita confirmada modificada"
+          : "✏️ Cita modificada",
+        body: `${updated.client_name} actualizó su cita para el ${formatDateSpanish(
+          updated.appointment_date
+        )} (${formatTime12h(updated.start_time)}). Requiere confirmación.`,
+        url: "/admin",
+        tag: `modified-booking-${updated.id}`,
+      }),
     ]);
 
     revalidatePath("/reservar");
@@ -1027,6 +1046,14 @@ export async function cancelOwnAppointmentAction(
     await Promise.all([
       sendClientBookingCancelledEmail(cancelPayload),
       sendAdminBookingCancelledEmail(cancelPayload),
+      sendPushToAdmins({
+        title: "❌ Cita cancelada por clienta",
+        body: `${appt.client_name} canceló su cita del ${formatDateSpanish(
+          appt.appointment_date
+        )} (${formatTime12h(appt.start_time)}).`,
+        url: "/admin",
+        tag: `cancelled-booking-${appt.id}`,
+      }),
     ]);
   }
 

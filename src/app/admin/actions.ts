@@ -3,7 +3,12 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
-import { minutesToTime, timeToMinutes } from "@/lib/availability";
+import {
+  formatDateSpanish,
+  formatTime12h,
+  minutesToTime,
+  timeToMinutes,
+} from "@/lib/availability";
 import { formatCurrency } from "@/lib/themes";
 import { formatMainServicesSummary } from "@/lib/service-sort";
 import {
@@ -15,6 +20,7 @@ import {
   sendPromotionalAnnouncementEmail,
   type BroadcastEmailResult,
 } from "@/lib/email";
+import { sendPushToClients, sendPushToUser } from "@/lib/push";
 import {
   dispatchDueReminders,
   type DispatchRemindersResult,
@@ -271,7 +277,21 @@ export async function updateAppointmentStatusAction(
       };
 
       if (status === "confirmed") {
-        await sendClientBookingConfirmedEmail(baseDetails);
+        await Promise.all([
+          sendClientBookingConfirmedEmail(baseDetails),
+          sendPushToUser(
+            { userId: updated.client_id, email: updated.client_email },
+            {
+              title: `✅ ¡Cita confirmada! · ${settings.brand_name}`,
+              body: `Tu cita de ${updated.main_service_name} quedó confirmada para el ${formatDateSpanish(
+                updated.appointment_date
+              )} a las ${formatTime12h(updated.start_time)}.`,
+              url: "/reservar",
+              tag: `confirmed-${updated.id}`,
+            },
+            supabase
+          ),
+        ]);
       } else if (status === "cancelled") {
         const cancelPayload = {
           ...baseDetails,
@@ -281,6 +301,18 @@ export async function updateAppointmentStatusAction(
         await Promise.all([
           sendClientBookingCancelledEmail(cancelPayload),
           sendAdminBookingCancelledEmail(cancelPayload),
+          sendPushToUser(
+            { userId: updated.client_id, email: updated.client_email },
+            {
+              title: `Cita cancelada · ${settings.brand_name}`,
+              body: `Tu cita del ${formatDateSpanish(
+                updated.appointment_date
+              )} (${formatTime12h(updated.start_time)}) fue cancelada. Puedes reagendar cuando desees.`,
+              url: "/reservar",
+              tag: `cancelled-${updated.id}`,
+            },
+            supabase
+          ),
         ]);
       }
     }
@@ -532,9 +564,37 @@ export async function adminBookOrRescheduleAppointmentAction(
       };
 
       if (bookingStatus === "confirmed") {
-        await sendClientBookingConfirmedEmail(details);
+        await Promise.all([
+          sendClientBookingConfirmedEmail(details),
+          sendPushToUser(
+            { userId: appt.client_id, email: cleanEmail },
+            {
+              title: `📅 Cita confirmada · ${settings.brand_name}`,
+              body: `Tienes una cita confirmada de ${appt.main_service_name} el ${formatDateSpanish(
+                appt.appointment_date
+              )} a las ${formatTime12h(appt.start_time)}.`,
+              url: "/reservar",
+              tag: `admin-booked-${appt.id}`,
+            },
+            supabase
+          ),
+        ]);
       } else {
-        await sendClientBookingPendingEmail(details);
+        await Promise.all([
+          sendClientBookingPendingEmail(details),
+          sendPushToUser(
+            { userId: appt.client_id, email: cleanEmail },
+            {
+              title: `📅 Nueva cita agendada · ${settings.brand_name}`,
+              body: `Se registró tu cita de ${appt.main_service_name} para el ${formatDateSpanish(
+                appt.appointment_date
+              )} a las ${formatTime12h(appt.start_time)}.`,
+              url: "/reservar",
+              tag: `admin-booked-${appt.id}`,
+            },
+            supabase
+          ),
+        ]);
       }
     }
 
@@ -738,18 +798,49 @@ async function broadcastBlockNoticeToClients(
     full_name: string;
   }[];
 
-  return sendBlockedScheduleBroadcastEmail({
-    brandName: settings.brand_name,
-    studioReplyTo: settings.notification_email,
-    blocks: blocks.map((b) => ({
-      blocked_date: b.blocked_date,
-      start_time: b.start_time,
-      end_time: b.end_time,
-      reason: b.reason,
-      show_reason_to_client: Boolean(b.show_reason_to_client),
-    })),
-    recipients,
-  });
+  const firstBlock = blocks[0];
+  const blockSummary =
+    blocks.length === 1 && firstBlock
+      ? firstBlock.start_time && firstBlock.end_time
+        ? `${formatDateSpanish(firstBlock.blocked_date)} (${formatTime12h(
+            firstBlock.start_time
+          )} – ${formatTime12h(firstBlock.end_time)})${
+            firstBlock.show_reason_to_client && firstBlock.reason
+              ? ` · ${firstBlock.reason}`
+              : ""
+          }`
+        : `${formatDateSpanish(firstBlock.blocked_date)} (todo el día)${
+            firstBlock.show_reason_to_client && firstBlock.reason
+              ? ` · ${firstBlock.reason}`
+              : ""
+          }`
+      : `Se actualizaron ${blocks.length} fechas de disponibilidad en el calendario.`;
+
+  const [emailStats] = await Promise.all([
+    sendBlockedScheduleBroadcastEmail({
+      brandName: settings.brand_name,
+      studioReplyTo: settings.notification_email,
+      blocks: blocks.map((b) => ({
+        blocked_date: b.blocked_date,
+        start_time: b.start_time,
+        end_time: b.end_time,
+        reason: b.reason,
+        show_reason_to_client: Boolean(b.show_reason_to_client),
+      })),
+      recipients,
+    }),
+    sendPushToClients(
+      {
+        title: `📅 Aviso de disponibilidad · ${settings.brand_name}`,
+        body: blockSummary,
+        url: "/reservar",
+        tag: `block-notice-${Date.now()}`,
+      },
+      { supabase }
+    ),
+  ]);
+
+  return emailStats;
 }
 
 export async function addBlockedDateRangeAction(
@@ -1742,17 +1833,34 @@ export async function sendAnnouncementAction(input: {
         }
       : null;
 
-    const stats = await sendPromotionalAnnouncementEmail({
-      brandName: settings.brand_name,
-      studioReplyTo: settings.notification_email,
-      title: cleanTitle,
-      message: cleanMessage,
-      promo: promoEmailPayload,
-      recipients: targetRecipients.map((r) => ({
-        email: r.email,
-        full_name: r.full_name || "Clienta",
-      })),
-    });
+    const [stats] = await Promise.all([
+      sendPromotionalAnnouncementEmail({
+        brandName: settings.brand_name,
+        studioReplyTo: settings.notification_email,
+        title: cleanTitle,
+        message: cleanMessage,
+        promo: promoEmailPayload,
+        recipients: targetRecipients.map((r) => ({
+          email: r.email,
+          full_name: r.full_name || "Clienta",
+        })),
+      }),
+      sendPushToClients(
+        {
+          title: cleanTitle,
+          body: promoEmailPayload
+            ? `${cleanMessage} · Código: ${promoEmailPayload.code} (${promoEmailPayload.discountLabel})`
+            : cleanMessage,
+          url: "/reservar",
+          tag: `announcement-${Date.now()}`,
+        },
+        {
+          birthdayMonth:
+            input.targetAudience === "birthday_month" ? currentMonth : null,
+          supabase,
+        }
+      ),
+    ]);
 
     const { data: savedAnnouncement, error: logErr } = await supabase
       .from("announcements")

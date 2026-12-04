@@ -43,6 +43,7 @@ import { BrandMark } from "@/components/BrandMark";
 import { StatusBadge } from "@/components/StatusBadge";
 import { AddToCalendarButton } from "@/components/AddToCalendarButton";
 import { BirthdayModal } from "@/components/BirthdayModal";
+import { PushNotificationToggle } from "@/components/PushNotificationToggle";
 import {
   cancelOwnAppointmentAction,
   createAppointmentAction,
@@ -926,6 +927,9 @@ export function ClientBookingPanel({
 
           {/* Desktop Controls */}
           <div className="hidden sm:flex items-center gap-3">
+            <PushNotificationToggle
+              onFeedback={(type, message) => setFeedback({ type, message })}
+            />
             {!clientBirthDate && !isAdminUser && (
               <button
                 type="button"
@@ -964,7 +968,11 @@ export function ClientBookingPanel({
           </div>
 
           {/* Mobile Compact Dropdown Menu */}
-          <div ref={mobileMenuRef} className="relative sm:hidden">
+          <div ref={mobileMenuRef} className="relative flex items-center gap-1.5 sm:hidden">
+            <PushNotificationToggle
+              compact
+              onFeedback={(type, message) => setFeedback({ type, message })}
+            />
             <button
               type="button"
               onClick={() => setMobileMenuOpen((p) => !p)}
