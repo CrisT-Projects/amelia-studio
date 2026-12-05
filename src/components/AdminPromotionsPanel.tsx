@@ -66,12 +66,23 @@ export function AdminPromotionsPanel({
   const [maxUses, setMaxUses] = useState("");
 
   // Announcement Form State
+  const [annKind, setAnnKind] = useState<"promo" | "legal">("promo");
   const [annTitle, setAnnTitle] = useState("");
   const [annMessage, setAnnMessage] = useState("");
   const [annPromoId, setAnnPromoId] = useState("");
   const [annTarget, setAnnTarget] = useState<"all_clients" | "birthday_month">(
     "all_clients"
   );
+
+  function loadPrivacyPolicyTemplate() {
+    setAnnKind("legal");
+    setAnnTarget("all_clients");
+    setAnnPromoId("");
+    setAnnTitle("Actualización de nuestra Política de Privacidad y Datos");
+    setAnnMessage(
+      `En ${settings.brand_name} actualizamos nuestra Política de Privacidad y Tratamiento de Datos Personales conforme a la Ley 1581 de 2012 (Habeas Data) para reflejar las nuevas mejoras de nuestra plataforma: fecha de cumpleaños opcional para bonos, notificaciones push voluntarias en tu celular, avisos de disponibilidad y medidas reforzadas de seguridad.\n\nPuedes consultar el documento completo en el botón de abajo y ejercer en cualquier momento tus derechos de consulta, actualización, supresión o revocatoria.`
+    );
+  }
 
   function resetPromoForm() {
     setEditingPromoId(null);
@@ -224,12 +235,25 @@ export function AdminPromotionsPanel({
 
   function handleSendAnnouncement(e: React.FormEvent) {
     e.preventDefault();
+    const audienceLabel =
+      annTarget === "birthday_month"
+        ? `las ${clientStats.birthdayMonthClients} cumpleañera(s) de este mes`
+        : `todas tus ${clientStats.totalClients} clienta(s) registradas`;
+    if (
+      !window.confirm(
+        `¿Confirmas enviar este aviso por correo y notificación push a ${audienceLabel}?`
+      )
+    ) {
+      return;
+    }
+
     startTransition(async () => {
       const res = await sendAnnouncementAction({
         title: annTitle,
         message: annMessage,
-        promoId: annPromoId || null,
+        promoId: annKind === "legal" ? null : annPromoId || null,
         targetAudience: annTarget,
+        announcementKind: annKind,
       });
 
       if (!res.ok) {
@@ -241,6 +265,7 @@ export function AdminPromotionsPanel({
       setAnnTitle("");
       setAnnMessage("");
       setAnnPromoId("");
+      setAnnKind("promo");
       onNotify(
         "success",
         `Aviso enviado a ${res.stats.sent} de ${res.stats.total} clienta(s).`
@@ -618,14 +643,57 @@ export function AdminPromotionsPanel({
             onSubmit={handleSendAnnouncement}
             className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-4 lg:col-span-6 self-start min-w-0"
           >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="font-display text-2xl font-semibold text-fg">
+                  Enviar aviso a clientas
+                </h2>
+                <p className="text-xs text-muted-fg">
+                  Envía promociones, bonos o avisos informativos (como
+                  actualizaciones de privacidad) por correo y notificación push.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={loadPrivacyPolicyTemplate}
+                className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-3 py-1.5 text-[11px] font-semibold text-accent hover:bg-accent hover:text-accent-fg transition cursor-pointer"
+              >
+                <Sparkles className="h-3 w-3" />
+                Plantilla: Política de Privacidad
+              </button>
+            </div>
+
             <div>
-              <h2 className="font-display text-2xl font-semibold text-fg">
-                Enviar aviso de promoción
-              </h2>
-              <p className="text-xs text-muted-fg">
-                Envía un correo elegante con tus promociones activas o bonos a
-                tus clientas registradas.
-              </p>
+              <label className="mb-1.5 block text-xs font-medium text-muted-fg">
+                Tipo de aviso
+              </label>
+              <div className="grid grid-cols-2 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
+                <button
+                  type="button"
+                  onClick={() => setAnnKind("promo")}
+                  className={`rounded-lg py-2 transition cursor-pointer ${
+                    annKind === "promo"
+                      ? "bg-primary text-primary-fg shadow-xs"
+                      : "text-muted-fg hover:text-fg"
+                  }`}
+                >
+                  Promoción / Bono
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAnnKind("legal");
+                    setAnnPromoId("");
+                  }}
+                  className={`rounded-lg py-2 transition cursor-pointer ${
+                    annKind === "legal"
+                      ? "bg-primary text-primary-fg shadow-xs"
+                      : "text-muted-fg hover:text-fg"
+                  }`}
+                >
+                  Informativo / Privacidad
+                </button>
+              </div>
             </div>
 
             <div>
@@ -658,23 +726,25 @@ export function AdminPromotionsPanel({
               </div>
             </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-fg">
-                Adjuntar bono / código activo (opcional)
-              </label>
-              <select
-                value={annPromoId}
-                onChange={(e) => setAnnPromoId(e.target.value)}
-                className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
-              >
-                <option value="">Sin código adjunto (solo aviso)</option>
-                {activePromotions.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.code} — {p.title} ({formatDiscount(p)})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {annKind === "promo" && (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-fg">
+                  Adjuntar bono / código activo (opcional)
+                </label>
+                <select
+                  value={annPromoId}
+                  onChange={(e) => setAnnPromoId(e.target.value)}
+                  className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                >
+                  <option value="">Sin código adjunto (solo aviso)</option>
+                  {activePromotions.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} — {p.title} ({formatDiscount(p)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-fg">

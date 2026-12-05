@@ -1946,6 +1946,7 @@ export async function sendAnnouncementAction(input: {
   message: string;
   promoId?: string | null;
   targetAudience: "all_clients" | "birthday_month";
+  announcementKind?: "promo" | "legal";
 }): Promise<
   | {
       ok: true;
@@ -2030,13 +2031,22 @@ export async function sendAnnouncementAction(input: {
         }
       : null;
 
+    const isLegalNotice = input.announcementKind === "legal";
+
     const [stats] = await Promise.all([
       sendPromotionalAnnouncementEmail({
         brandName: settings.brand_name,
         studioReplyTo: settings.notification_email,
         title: cleanTitle,
         message: cleanMessage,
-        promo: promoEmailPayload,
+        badgeLabel: isLegalNotice
+          ? "Aviso Importante · Privacidad"
+          : "Promoción Especial",
+        ctaLabel: isLegalNotice
+          ? "Leer Política de Privacidad"
+          : "Agendar mi cita ahora",
+        ctaPath: isLegalNotice ? "/privacidad" : "/reservar",
+        promo: isLegalNotice ? null : promoEmailPayload,
         recipients: targetRecipients.map((r) => ({
           email: r.email,
           full_name: r.full_name || "Clienta",
@@ -2045,10 +2055,11 @@ export async function sendAnnouncementAction(input: {
       sendPushToClients(
         {
           title: cleanTitle,
-          body: promoEmailPayload
-            ? `${cleanMessage} · Código: ${promoEmailPayload.code} (${promoEmailPayload.discountLabel})`
-            : cleanMessage,
-          url: "/reservar?tab=history",
+          body:
+            !isLegalNotice && promoEmailPayload
+              ? `${cleanMessage} · Código: ${promoEmailPayload.code} (${promoEmailPayload.discountLabel})`
+              : cleanMessage,
+          url: isLegalNotice ? "/privacidad" : "/reservar?tab=history",
           tag: `announcement-${Date.now()}`,
         },
         {
