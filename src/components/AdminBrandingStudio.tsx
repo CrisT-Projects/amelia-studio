@@ -881,7 +881,7 @@ export function AdminBrandingStudio({
                     Subir logo
                     <input
                       type="file"
-                      accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                      accept="image/png,image/jpeg,image/webp"
                       onChange={onLogoUpload}
                       className="hidden"
                     />
@@ -909,7 +909,7 @@ export function AdminBrandingStudio({
                   </button>
                 </div>
                 <p className="text-[11px] text-muted-fg">
-                  PNG, JPG, WebP o SVG · Máx. 5 MB · Extrae automáticamente una
+                  PNG, JPG o WebP · Máx. 5 MB · Extrae automáticamente una
                   paleta boutique desde tu logo.
                 </p>
               </div>

@@ -1,36 +1,25 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { trackVisitSchema } from "@/lib/validation";
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json().catch(() => null)) as {
-      path?: string;
-      visitorId?: string;
-      deviceType?: string;
-      referrer?: string;
-    } | null;
+    const rawBody = await request.json().catch(() => null);
+    const parsed = trackVisitSchema.safeParse(rawBody);
 
-    if (!body?.path || !body?.visitorId) {
+    if (!parsed.success) {
       return NextResponse.json({ ok: false }, { status: 400 });
     }
 
-    const cleanPath = String(body.path).trim().slice(0, 120);
+    const { path: cleanPath, visitorId, deviceType, referrer } = parsed.data;
+
     if (
-      !cleanPath.startsWith("/") ||
       cleanPath.startsWith("/admin") ||
       cleanPath.startsWith("/auth") ||
       cleanPath.startsWith("/api")
     ) {
       return NextResponse.json({ ok: true, skipped: true });
     }
-
-    const deviceType =
-      body.deviceType === "mobile" || body.deviceType === "tablet"
-        ? body.deviceType
-        : "desktop";
-
-    const cleanVisitor = String(body.visitorId).trim().slice(0, 80);
-    const cleanReferrer = String(body.referrer ?? "").trim().slice(0, 200);
 
     const supabase = await createClient();
     const {
@@ -39,9 +28,9 @@ export async function POST(request: Request) {
 
     await supabase.from("page_visits").insert({
       path: cleanPath,
-      visitor_id: cleanVisitor,
+      visitor_id: visitorId,
       device_type: deviceType,
-      referrer: cleanReferrer,
+      referrer,
       user_id: user?.id ?? null,
     });
 

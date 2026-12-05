@@ -309,7 +309,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   border_radius: "soft",
   currency_code: "COP",
   currency_locale: "es-CO",
-  notification_email: "yosisgamarra@gmail.com",
+  notification_email: "",
   work_start_time: "09:00:00",
   work_end_time: "18:00:00",
   slot_interval_minutes: 30,

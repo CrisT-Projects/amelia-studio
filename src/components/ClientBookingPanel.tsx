@@ -227,16 +227,19 @@ export function ClientBookingPanel({
       )
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "blocked_dates" },
+        { event: "*", schema: "public", table: "public_blocked_dates" },
         async () => {
           const { data } = await supabase
-            .from("blocked_dates")
-            .select("*")
+            .from("public_blocked_dates")
+            .select(
+              "id, blocked_date, start_time, end_time, reason, show_reason_to_client, created_at"
+            )
             .order("blocked_date", { ascending: true });
           if (data) {
             setBlockedDates(
               (data as BlockedDate[]).map((b) => ({
                 ...b,
+                created_by: null,
                 reason: b.show_reason_to_client ? b.reason : "",
               }))
             );

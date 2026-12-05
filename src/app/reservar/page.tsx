@@ -33,8 +33,8 @@ export default async function ReservarPage({
       .order("sort_order", { ascending: true })
       .order("name", { ascending: true }),
     supabase
-      .from("blocked_dates")
-      .select("*")
+      .from("public_blocked_dates")
+      .select("id, blocked_date, start_time, end_time, reason, show_reason_to_client, created_at")
       .order("blocked_date", { ascending: true }),
     supabase
       .from("appointments")
