@@ -2,10 +2,12 @@ import type { Metadata, Viewport } from "next";
 import type { CSSProperties } from "react";
 import { getSiteSettings } from "@/lib/queries";
 import { resolveThemeVariables } from "@/lib/themes";
+import { getRuntimeEnvInfo } from "@/lib/env";
 import { VisitTracker } from "@/components/VisitTracker";
 import { SessionPersistenceGuard } from "@/components/SessionPersistenceGuard";
 import { SeasonalOverlay } from "@/components/SeasonalOverlay";
 import { PwaInstallPrompt } from "@/components/PwaInstallPrompt";
+import { DevEnvironmentBanner } from "@/components/DevEnvironmentBanner";
 import "./globals.css";
 
 export const dynamic = "force-dynamic";
@@ -18,13 +20,17 @@ export const viewport: Viewport = {
 
 export async function generateMetadata(): Promise<Metadata> {
   const settings = await getSiteSettings();
+  const { isDevEnvironment } = getRuntimeEnvInfo();
+  const devPrefix = isDevEnvironment ? "[DEV] " : "";
+  const appShortName = settings.brand_name || "AMELIA";
+
   return {
-    title: `${settings.brand_name} · ${settings.brand_tagline}`,
+    title: `${devPrefix}${settings.brand_name} · ${settings.brand_tagline}`,
     description: `Agenda tu cita en ${settings.brand_name}. ${settings.brand_tagline}`,
     manifest: "/manifest.webmanifest",
     appleWebApp: {
       capable: true,
-      title: settings.brand_name || "AMELIA",
+      title: isDevEnvironment ? `DEV-${appShortName}` : appShortName,
       statusBarStyle: "default",
     },
     icons: {
@@ -45,6 +51,7 @@ export default async function RootLayout({
   const settings = await getSiteSettings();
   const themeVars = resolveThemeVariables(settings);
   const uiRadius = settings.border_radius ?? "soft";
+  const { isDevEnvironment, branchName } = getRuntimeEnvInfo();
 
   return (
     <html
@@ -65,6 +72,7 @@ export default async function RootLayout({
         />
       </head>
       <body className="min-h-screen bg-bg text-fg antialiased selection:bg-accent/25">
+        {isDevEnvironment && <DevEnvironmentBanner branchName={branchName} />}
         <SessionPersistenceGuard />
         <VisitTracker />
         <SeasonalOverlay
