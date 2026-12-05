@@ -1,6 +1,9 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
+import {
+  getAdminSiteSettings,
+  getCurrentUserAndProfile,
+} from "@/lib/queries";
 import { getNowInTimezone } from "@/lib/availability";
 import { AdminDashboard } from "@/components/AdminDashboard";
 import type {
@@ -16,7 +19,7 @@ export const dynamic = "force-dynamic";
 export default async function AdminPage() {
   const [{ user, profile }, settings] = await Promise.all([
     getCurrentUserAndProfile(),
-    getSiteSettings(),
+    getAdminSiteSettings(),
   ]);
 
   if (!user || !profile) {

@@ -1179,6 +1179,12 @@ export function AdminDashboard({
       return;
     }
 
+    const allowedTypes = ["image/png", "image/jpeg", "image/webp"];
+    if (!allowedTypes.includes(file.type)) {
+      notify("error", "Formato no permitido. Usa PNG, JPG o WebP.");
+      return;
+    }
+
     setUploadingLogo(true);
     try {
       const supabase = createClient();

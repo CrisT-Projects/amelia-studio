@@ -5,6 +5,7 @@ import {
 import { sendAppointmentReminderEmail } from "@/lib/email";
 import { sendPushToUser } from "@/lib/push";
 import { formatDateSpanish, formatTime12h } from "@/lib/availability";
+import { getServerNotificationEmail } from "@/lib/queries";
 import { DEFAULT_SITE_SETTINGS } from "@/lib/themes";
 import type { Appointment, AppointmentAddon, SiteSettings } from "@/lib/types";
 
@@ -31,13 +32,20 @@ export async function dispatchDueReminders(params?: {
       process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!
     );
 
-  const { data: settingsRow } = await supabase
-    .from("site_settings")
-    .select("*")
-    .eq("id", 1)
-    .maybeSingle();
+  const [settingsRes, studioNotificationEmail] = await Promise.all([
+    supabase
+      .from("public_site_settings")
+      .select("*")
+      .eq("id", 1)
+      .maybeSingle(),
+    getServerNotificationEmail(supabase),
+  ]);
 
-  const settings = (settingsRow as SiteSettings | null) ?? DEFAULT_SITE_SETTINGS;
+  const settings = {
+    ...DEFAULT_SITE_SETTINGS,
+    ...((settingsRes.data as Partial<SiteSettings> | null) ?? {}),
+    notification_email: studioNotificationEmail,
+  };
 
   if (!settings.reminder_enabled) {
     return { checked: 0, sent: 0, failed: 0, skippedReason: "reminders_disabled" };

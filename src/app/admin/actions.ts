@@ -2,7 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
+import {
+  getAdminSiteSettings,
+  getCurrentUserAndProfile,
+} from "@/lib/queries";
+import { isSafeLogoUrl } from "@/lib/validation";
 import {
   formatDateSpanish,
   formatTime12h,
@@ -256,7 +260,7 @@ export async function updateAppointmentStatusAction(
       (status === "confirmed" && existing?.status !== "confirmed") ||
       (status === "cancelled" && existing?.status !== "cancelled")
     ) {
-      const settings = await getSiteSettings();
+      const settings = await getAdminSiteSettings();
       const baseDetails = {
         id: updated.id,
         brandName: settings.brand_name,
@@ -399,7 +403,7 @@ export async function adminBookOrRescheduleAppointmentAction(
   try {
     const [{ profile: adminProfile }, settings] = await Promise.all([
       requireAdmin(),
-      getSiteSettings(),
+      getAdminSiteSettings(),
     ]);
 
     const supabase = await createClient();
@@ -789,7 +793,7 @@ async function broadcastBlockNoticeToClients(
   blocks: BlockedDate[]
 ): Promise<BroadcastEmailResult> {
   const [settings, clientsRes] = await Promise.all([
-    getSiteSettings(),
+    getAdminSiteSettings(),
     supabase
       .from("profiles")
       .select("email, full_name")
@@ -1678,10 +1682,14 @@ export async function updateSiteSettingsAction(
           .slice(0, 20)
       : undefined;
 
+    const safeLogoUrl = isSafeLogoUrl(input.logo_url)
+      ? input.logo_url.trim()
+      : "/amelia-logo.jpg";
+
     const payload: Record<string, unknown> = {
       brand_name: input.brand_name.trim() || "AMELIA",
       brand_tagline: input.brand_tagline.trim(),
-      logo_url: input.logo_url.trim() || "/amelia-logo.jpg",
+      logo_url: safeLogoUrl,
       theme_preset: input.theme_preset,
       custom_primary: input.custom_primary?.trim() || null,
       custom_accent: input.custom_accent?.trim() || null,
@@ -1700,7 +1708,10 @@ export async function updateSiteSettingsAction(
       seasonal_banner_text_color: input.seasonal_banner_text_color?.trim() || null,
       currency_code: input.currency_code || "COP",
       currency_locale: input.currency_locale || "es-CO",
-      notification_email: input.notification_email.trim() || "yosisgamarra@gmail.com",
+      notification_email:
+        input.notification_email.trim() ||
+        process.env.NOTIFICATION_TO_EMAIL?.trim() ||
+        "",
       work_start_time:
         input.work_start_time.length === 5
           ? `${input.work_start_time}:00`
@@ -1946,7 +1957,7 @@ export async function sendAnnouncementAction(input: {
   try {
     const [{ profile }, settings] = await Promise.all([
       requireAdmin(),
-      getSiteSettings(),
+      getAdminSiteSettings(),
     ]);
     const supabase = await createClient();
 

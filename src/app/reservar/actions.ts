@@ -2,7 +2,15 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
+import {
+  getCurrentUserAndProfile,
+  getServerNotificationEmail,
+  getSiteSettings,
+} from "@/lib/queries";
+import {
+  clientBookingSchema,
+  clientModifyBookingSchema,
+} from "@/lib/validation";
 import {
   addDaysToISO,
   formatDateSpanish,
@@ -196,10 +204,22 @@ export async function createAppointmentAction(
   | { ok: false; error: string }
 > {
   try {
-    const [{ user, profile }, settings] = await Promise.all([
-      getCurrentUserAndProfile(),
-      getSiteSettings(),
-    ]);
+    const parsedInput = clientBookingSchema.safeParse(input);
+    if (!parsedInput.success) {
+      return {
+        ok: false,
+        error:
+          parsedInput.error.issues[0]?.message ||
+          "Datos de reserva inválidos. Verifica los campos e intenta de nuevo.",
+      };
+    }
+
+    const [{ user, profile }, settings, studioNotificationEmail] =
+      await Promise.all([
+        getCurrentUserAndProfile(),
+        getSiteSettings(),
+        getServerNotificationEmail(),
+      ]);
 
     if (!user || !profile) {
       return {
@@ -415,12 +435,6 @@ export async function createAppointmentAction(
       };
     }
 
-    if (promoResult.promo) {
-      await supabase.rpc("redeem_promotion_use", {
-        p_promo_id: promoResult.promo.id,
-      });
-    }
-
     const sharedDetails = {
       brandName: settings.brand_name,
       clientName: profile.full_name || profile.email,
@@ -450,11 +464,11 @@ export async function createAppointmentAction(
     const [adminEmailResult] = await Promise.all([
       sendNewAppointmentNotification({
         ...sharedDetails,
-        toEmail: settings.notification_email,
+        toEmail: studioNotificationEmail,
       }),
       sendClientBookingPendingEmail({
         ...sharedDetails,
-        studioReplyTo: settings.notification_email,
+        studioReplyTo: studioNotificationEmail,
       }),
       sendPushToAdmins({
         title: `✨ Nueva solicitud de cita`,
@@ -496,10 +510,22 @@ export async function updateOwnAppointmentAction(
   { ok: true; appointment: Appointment } | { ok: false; error: string }
 > {
   try {
-    const [{ user, profile }, settings] = await Promise.all([
-      getCurrentUserAndProfile(),
-      getSiteSettings(),
-    ]);
+    const parsedInput = clientModifyBookingSchema.safeParse(input);
+    if (!parsedInput.success) {
+      return {
+        ok: false,
+        error:
+          parsedInput.error.issues[0]?.message ||
+          "Datos de modificación inválidos.",
+      };
+    }
+
+    const [{ user, profile }, settings, studioNotificationEmail] =
+      await Promise.all([
+        getCurrentUserAndProfile(),
+        getSiteSettings(),
+        getServerNotificationEmail(),
+      ]);
 
     if (!user || !profile) {
       return {
@@ -846,13 +872,13 @@ export async function updateOwnAppointmentAction(
     await Promise.all([
       sendAppointmentModifiedAdminEmail({
         ...sharedDetails,
-        toEmail: settings.notification_email,
+        toEmail: studioNotificationEmail,
         wasConfirmed,
         changes,
       }),
       sendAppointmentModifiedClientEmail({
         ...sharedDetails,
-        studioReplyTo: settings.notification_email,
+        studioReplyTo: studioNotificationEmail,
       }),
       sendPushToAdmins({
         title: wasConfirmed
@@ -893,10 +919,12 @@ export async function saveClientBirthdayAction(birthDate: string): Promise<
   | { ok: false; error: string }
 > {
   try {
-    const [{ user, profile }, settings] = await Promise.all([
-      getCurrentUserAndProfile(),
-      getSiteSettings(),
-    ]);
+    const [{ user, profile }, settings, studioNotificationEmail] =
+      await Promise.all([
+        getCurrentUserAndProfile(),
+        getSiteSettings(),
+        getServerNotificationEmail(),
+      ]);
 
     if (!user || !profile) {
       return { ok: false, error: "Debes iniciar sesión." };
@@ -962,7 +990,7 @@ export async function saveClientBirthdayAction(birthDate: string): Promise<
         if (profile.birthday_code_last_sent_year !== currentYear) {
           await sendPromotionalAnnouncementEmail({
             brandName: settings.brand_name,
-            studioReplyTo: settings.notification_email,
+            studioReplyTo: studioNotificationEmail,
             title: `🎂 ¡Feliz mes de cumpleaños! Aquí tienes tu regalo`,
             message: `Queremos celebrar contigo en ${settings.brand_name}. Usa este código especial al agendar tu próxima cita durante tu mes de cumpleaños.`,
             promo: {
@@ -1003,9 +1031,10 @@ export async function saveClientBirthdayAction(birthDate: string): Promise<
 export async function cancelOwnAppointmentAction(
   appointmentId: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const [{ user }, settings] = await Promise.all([
+  const [{ user }, settings, studioNotificationEmail] = await Promise.all([
     getCurrentUserAndProfile(),
     getSiteSettings(),
+    getServerNotificationEmail(),
   ]);
   if (!user) {
     return { ok: false, error: "Debes iniciar sesión." };
@@ -1055,8 +1084,8 @@ export async function cancelOwnAppointmentAction(
       currencyCode: settings.currency_code,
       currencyLocale: settings.currency_locale,
       notes: appt.notes,
-      toEmail: settings.notification_email,
-      studioReplyTo: settings.notification_email,
+      toEmail: studioNotificationEmail,
+      studioReplyTo: studioNotificationEmail,
       cancelledBy: "client" as const,
     };
 

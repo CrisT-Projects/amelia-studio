@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUserAndProfile } from "@/lib/queries";
+import {
+  pushSubscribeSchema,
+  pushUnsubscribeSchema,
+} from "@/lib/validation";
 
 export async function GET() {
   const { user } = await getCurrentUserAndProfile();
@@ -15,7 +19,7 @@ export async function GET() {
     .eq("user_id", user.id);
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: "Error consultando estado." }, { status: 500 });
   }
 
   return NextResponse.json({
@@ -33,27 +37,16 @@ export async function POST(request: Request) {
     );
   }
 
-  let body: {
-    endpoint?: string;
-    keys?: { p256dh?: string; auth?: string };
-  };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
-  }
-
-  const endpoint = body.endpoint?.trim();
-  const p256dh = body.keys?.p256dh?.trim();
-  const auth = body.keys?.auth?.trim();
-
-  if (!endpoint || !p256dh || !auth) {
+  const rawBody = await request.json().catch(() => null);
+  const parsed = pushSubscribeSchema.safeParse(rawBody);
+  if (!parsed.success) {
     return NextResponse.json(
-      { error: "Datos de suscripción push incompletos." },
+      { error: "Datos de suscripción push inválidos o incompletos." },
       { status: 400 }
     );
   }
 
+  const { endpoint, keys } = parsed.data;
   const role = profile?.role === "admin" ? "admin" : "client";
   const userAgent = request.headers.get("user-agent")?.slice(0, 240) ?? "";
 
@@ -63,8 +56,8 @@ export async function POST(request: Request) {
       user_id: user.id,
       role,
       endpoint,
-      p256dh,
-      auth,
+      p256dh: keys.p256dh,
+      auth: keys.auth,
       user_agent: userAgent,
       updated_at: new Date().toISOString(),
     },
@@ -88,16 +81,10 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: "No autenticado." }, { status: 401 });
   }
 
-  let body: { endpoint?: string };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
-  }
-
-  const endpoint = body.endpoint?.trim();
-  if (!endpoint) {
-    return NextResponse.json({ error: "Endpoint requerido." }, { status: 400 });
+  const rawBody = await request.json().catch(() => null);
+  const parsed = pushUnsubscribeSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Endpoint inválido." }, { status: 400 });
   }
 
   const supabase = await createClient();
@@ -105,7 +92,7 @@ export async function DELETE(request: Request) {
     .from("push_subscriptions")
     .delete()
     .eq("user_id", user.id)
-    .eq("endpoint", endpoint);
+    .eq("endpoint", parsed.data.endpoint);
 
   if (error) {
     return NextResponse.json(
