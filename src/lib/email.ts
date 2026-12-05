@@ -951,6 +951,9 @@ export interface PromoAnnouncementEmailPayload {
   studioReplyTo?: string;
   title: string;
   message: string;
+  badgeLabel?: string;
+  ctaLabel?: string;
+  ctaPath?: string;
   promo?: {
     code: string;
     title: string;
@@ -960,7 +963,7 @@ export interface PromoAnnouncementEmailPayload {
   recipients: { email: string; full_name: string }[];
 }
 
-/** Sends a branded promotional notice / voucher campaign to registered clients. */
+/** Sends a branded promotional or legal notice campaign to registered clients. */
 export async function sendPromotionalAnnouncementEmail(
   payload: PromoAnnouncementEmailPayload
 ): Promise<BroadcastEmailResult> {
@@ -976,7 +979,13 @@ export async function sendPromotionalAnnouncementEmail(
     return { total: 0, sent: 0, failed: 0 };
   }
 
-  const bookingUrl = `${getBaseSiteUrl()}/reservar`;
+  const targetPath =
+    payload.ctaPath && payload.ctaPath.startsWith("/")
+      ? payload.ctaPath
+      : "/reservar";
+  const ctaUrl = `${getBaseSiteUrl()}${targetPath}`;
+  const badgeLabel = payload.badgeLabel?.trim() || "Promoción Especial";
+  const ctaLabel = payload.ctaLabel?.trim() || "Agendar mi cita ahora";
   const subject = `${payload.title} — ${payload.brandName}`;
 
   const promoBoxHtml = payload.promo
@@ -1011,7 +1020,9 @@ export async function sendPromotionalAnnouncementEmail(
         <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #decbb6;border-radius:16px;overflow:hidden;">
           <div style="height:6px;background:linear-gradient(90deg,#1c1410,#a86434);"></div>
           <div style="background:#1c1410;color:#fcf7f1;padding:24px 28px;">
-            <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">Promoción Especial</p>
+            <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">${escapeHtml(
+              badgeLabel
+            )}</p>
             <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.12em;">${escapeHtml(
               payload.brandName
             )}</h1>
@@ -1029,7 +1040,7 @@ export async function sendPromotionalAnnouncementEmail(
 
             ${promoBoxHtml}
 
-            ${renderActionButton(bookingUrl, "Agendar mi cita ahora")}
+            ${renderActionButton(ctaUrl, ctaLabel)}
           </div>
         </div>
       </div>
