@@ -65,6 +65,7 @@ import {
   AdminBrandingStudio,
   type BrandingDraft,
 } from "@/components/AdminBrandingStudio";
+import { AdminModularThemeStudio } from "@/components/AdminModularThemeStudio";
 import { AdminClientsPanel } from "@/components/AdminClientsPanel";
 import { AdminPromotionsPanel } from "@/components/AdminPromotionsPanel";
 import { ShareStudioModal } from "@/components/ShareStudioModal";
@@ -167,6 +168,7 @@ interface AdminDashboardProps {
   initialServices: Service[];
   initialBlockedDates: BlockedDate[];
   initialGlobalStats: GlobalAgendaStats;
+  isDevEnvironment?: boolean;
 }
 
 export function AdminDashboard({
@@ -177,6 +179,7 @@ export function AdminDashboard({
   initialServices,
   initialBlockedDates,
   initialGlobalStats,
+  isDevEnvironment = false,
 }: AdminDashboardProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<AdminTab>("agenda");
@@ -333,6 +336,13 @@ export function AdminDashboard({
     notificationEmail: initialSettings.notification_email,
   }));
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [brandingStudioMode, setBrandingStudioMode] = useState<
+    "modular" | "classic"
+  >(() =>
+    initialSettings.theme_studio_config?.enabled || isDevEnvironment
+      ? "modular"
+      : "classic"
+  );
 
   const [toast, setToast] = useState<{
     type: "success" | "error";
@@ -3293,21 +3303,74 @@ export function AdminDashboard({
 
         {/* ==================== TAB 6: ADVANCED BRANDING & THEME STUDIO ==================== */}
         {activeTab === "branding" && (
-          <AdminBrandingStudio
-            draft={brandingDraft}
-            onChange={(patch) =>
-              setBrandingDraft((prev) => ({ ...prev, ...patch }))
-            }
-            onPreviewLive={applyLiveThemeFromDraft}
-            onLogoUpload={handleLogoUpload}
-            uploadingLogo={uploadingLogo}
-            isDirty={isBrandingDirty}
-            isPending={isPending}
-            onSubmit={handleSaveBranding}
-            onNotify={notify}
-            sampleServices={services}
-            settings={settings}
-          />
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-surface p-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setBrandingStudioMode("modular")}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+                    brandingStudioMode === "modular"
+                      ? "bg-primary text-primary-fg shadow-2xs"
+                      : "text-muted-fg hover:bg-surface-muted hover:text-fg"
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Estudio Modular v2 (Portada &amp; Natural Spa)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBrandingStudioMode("classic")}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+                    brandingStudioMode === "classic"
+                      ? "bg-primary text-primary-fg shadow-2xs"
+                      : "text-muted-fg hover:bg-surface-muted hover:text-fg"
+                  }`}
+                >
+                  <Palette className="h-3.5 w-3.5" />
+                  Estudio Clásico (v1, Moneda y Correo)
+                </button>
+              </div>
+              <Link
+                href="/?preview=1"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-bg/70 px-3 py-1.5 text-xs font-semibold text-fg hover:border-accent transition"
+              >
+                <ExternalLink className="h-3.5 w-3.5 text-accent" />
+                Ver portada pública
+              </Link>
+            </div>
+
+            {brandingStudioMode === "modular" ? (
+              <AdminModularThemeStudio
+                settings={settings}
+                isDevEnvironment={isDevEnvironment}
+                sampleServices={services}
+                onSettingsUpdated={(updated) => {
+                  setSettings(updated);
+                  router.refresh();
+                }}
+                onNotify={notify}
+              />
+            ) : (
+              <AdminBrandingStudio
+                draft={brandingDraft}
+                onChange={(patch) =>
+                  setBrandingDraft((prev) => ({ ...prev, ...patch }))
+                }
+                onPreviewLive={applyLiveThemeFromDraft}
+                onLogoUpload={handleLogoUpload}
+                uploadingLogo={uploadingLogo}
+                isDirty={isBrandingDirty}
+                isPending={isPending}
+                onSubmit={handleSaveBranding}
+                onNotify={notify}
+                sampleServices={services}
+                settings={settings}
+              />
+            )}
+          </div>
         )}
       </main>
 

@@ -5,6 +5,7 @@ import {
   getCurrentUserAndProfile,
 } from "@/lib/queries";
 import { getNowInTimezone } from "@/lib/availability";
+import { getRuntimeEnvInfo } from "@/lib/env";
 import { AdminDashboard } from "@/components/AdminDashboard";
 import type {
   Appointment,
@@ -70,6 +71,8 @@ export default async function AdminPage() {
       .reduce((sum, r) => sum + (Number(r.total_price) || 0), 0),
   };
 
+  const { isDevEnvironment } = getRuntimeEnvInfo();
+
   return (
     <AdminDashboard
       profile={profile}
@@ -79,6 +82,7 @@ export default async function AdminPage() {
       initialServices={(servicesRes.data ?? []) as Service[]}
       initialBlockedDates={(blockedRes.data ?? []) as BlockedDate[]}
       initialGlobalStats={initialGlobalStats}
+      isDevEnvironment={isDevEnvironment}
     />
   );
 }

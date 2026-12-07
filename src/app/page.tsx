@@ -3,21 +3,31 @@ import { redirect } from "next/navigation";
 import { Clock, Sparkles } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUserAndProfile, getSiteSettings } from "@/lib/queries";
+import { getRuntimeEnvInfo } from "@/lib/env";
+import { resolveActiveThemeStudioConfig } from "@/lib/theme-studio";
 import { formatTime12h, formatWorkingDaysSummary } from "@/lib/availability";
 import { BrandMark } from "@/components/BrandMark";
 import { LandingServicesCatalog } from "@/components/LandingServicesCatalog";
+import { ModularLandingPage } from "@/components/ModularLandingPage";
 import type { Service } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage() {
-  const [{ profile }, settings] = await Promise.all([
+export default async function HomePage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ preview?: string }>;
+}) {
+  const [{ profile }, settings, resolvedSearchParams] = await Promise.all([
     getCurrentUserAndProfile(),
     getSiteSettings(),
+    searchParams ?? Promise.resolve({} as { preview?: string }),
   ]);
 
-  // Redirección inteligente si ya tiene sesión activa
-  if (profile) {
+  const isPreview = resolvedSearchParams?.preview === "1";
+
+  // Redirección inteligente si ya tiene sesión activa (salvo vista previa explícita ?preview=1)
+  if (profile && !isPreview) {
     redirect(profile.role === "admin" ? "/admin" : "/reservar");
   }
 
@@ -32,6 +42,23 @@ export default async function HomePage() {
   const services = (servicesData ?? []) as Service[];
   const mainServices = services.filter((s) => s.category === "main");
   const addonServices = services.filter((s) => s.category === "addon");
+
+  const { isDevEnvironment } = getRuntimeEnvInfo();
+  const activeModularConfig = resolveActiveThemeStudioConfig(
+    settings,
+    isDevEnvironment
+  );
+
+  if (activeModularConfig) {
+    return (
+      <ModularLandingPage
+        config={activeModularConfig}
+        settings={settings}
+        mainServices={mainServices}
+        addonServices={addonServices}
+      />
+    );
+  }
 
   const scheduleLabel = `${formatTime12h(settings.work_start_time)} – ${formatTime12h(
     settings.work_end_time

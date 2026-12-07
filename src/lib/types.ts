@@ -144,6 +144,7 @@ export interface SiteSettings {
   seasonal_banner_enabled?: boolean;
   seasonal_banner_bg?: string | null;
   seasonal_banner_text_color?: string | null;
+  theme_studio_config?: import("./theme-studio").ThemeStudioConfig | null;
   updated_at: string;
 }
 

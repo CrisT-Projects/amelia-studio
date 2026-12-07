@@ -329,6 +329,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   seasonal_banner_enabled: true,
   seasonal_banner_bg: null,
   seasonal_banner_text_color: null,
+  theme_studio_config: null,
   updated_at: new Date().toISOString(),
 };
 

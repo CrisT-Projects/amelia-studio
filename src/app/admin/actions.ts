@@ -8,6 +8,11 @@ import {
 } from "@/lib/queries";
 import { isSafeLogoUrl } from "@/lib/validation";
 import {
+  sanitizeThemeStudioConfig,
+  themeStudioPayloadSchema,
+  type ThemeStudioConfig,
+} from "@/lib/theme-studio";
+import {
   formatDateSpanish,
   formatTime12h,
   minutesToTime,
@@ -2103,6 +2108,75 @@ export async function sendAnnouncementAction(input: {
         err instanceof Error
           ? err.message
           : "Error enviando el aviso de promoción.",
+    };
+  }
+}
+
+/**
+ * Updates ONLY `site_settings.theme_studio_config` (JSONB) without touching any
+ * classic theme columns so Production (`main`) remains 100% isolated.
+ */
+export async function updateThemeStudioConfigAction(
+  rawConfig: ThemeStudioConfig | null
+): Promise<
+  { ok: true; settings: SiteSettings } | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+    const currentSettings = await getAdminSiteSettings();
+
+    let nextConfig: ThemeStudioConfig | null = null;
+    if (rawConfig !== null) {
+      const parsed = themeStudioPayloadSchema.safeParse(rawConfig);
+      if (!parsed.success) {
+        return {
+          ok: false,
+          error: "El formato de configuración del tema modular es inválido.",
+        };
+      }
+      nextConfig = sanitizeThemeStudioConfig(rawConfig, currentSettings);
+    }
+
+    const { data, error } = await supabase
+      .from("site_settings")
+      .update({
+        theme_studio_config: nextConfig,
+      })
+      .eq("id", 1)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      if (error?.message?.includes("theme_studio_config")) {
+        return {
+          ok: false,
+          error:
+            "Falta ejecutar la migración 0014 en Supabase para guardar el Estudio Modular v2.",
+        };
+      }
+      return {
+        ok: false,
+        error:
+          error?.message ||
+          "No se pudo guardar la configuración del tema modular.",
+      };
+    }
+
+    revalidatePath("/");
+    revalidatePath("/login");
+    revalidatePath("/reservar");
+    revalidatePath("/admin");
+    revalidatePath("/privacidad");
+
+    return { ok: true, settings: data as SiteSettings };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error guardando el tema modular.",
     };
   }
 }

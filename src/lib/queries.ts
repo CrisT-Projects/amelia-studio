@@ -32,7 +32,7 @@ export async function getSiteSettings(): Promise<SiteSettings> {
     const fallback = await supabase
       .from("site_settings")
       .select(
-        "id, brand_name, brand_tagline, logo_url, theme_preset, custom_primary, custom_accent, custom_background, custom_surface, custom_foreground, font_pairing, border_radius, currency_code, currency_locale, work_start_time, work_end_time, slot_interval_minutes, working_days, reminder_enabled, reminder_hours_before, studio_timezone, min_booking_notice_hours, max_booking_advance_days, service_sort_mode, saved_custom_themes, seasonal_theme, seasonal_banner_text, seasonal_intensity, seasonal_start_date, seasonal_end_date, seasonal_banner_enabled, seasonal_banner_bg, seasonal_banner_text_color, updated_at"
+        "id, brand_name, brand_tagline, logo_url, theme_preset, custom_primary, custom_accent, custom_background, custom_surface, custom_foreground, font_pairing, border_radius, currency_code, currency_locale, work_start_time, work_end_time, slot_interval_minutes, working_days, reminder_enabled, reminder_hours_before, studio_timezone, min_booking_notice_hours, max_booking_advance_days, service_sort_mode, saved_custom_themes, seasonal_theme, seasonal_banner_text, seasonal_intensity, seasonal_start_date, seasonal_end_date, seasonal_banner_enabled, seasonal_banner_bg, seasonal_banner_text_color, theme_studio_config, updated_at"
       )
       .eq("id", 1)
       .maybeSingle();

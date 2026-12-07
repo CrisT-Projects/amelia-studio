@@ -16,6 +16,20 @@
   --ui-card-radius: 20px;
   --ui-btn-radius: 12px;
   --ui-input-radius: 12px;
+  --ui-border-width: 1px;
+  --ui-card-shadow: 0 6px 20px -10px rgba(29, 40, 33, 0.09);
+  --ui-base-size: 15px;
+  --ui-heading-weight: 600;
+  --ui-body-weight: 400;
+  --ui-letter-spacing: 0em;
+  --ui-line-height: 1.55;
+  --header-bg: var(--bg);
+  --header-text: var(--fg);
+  --footer-bg: var(--primary);
+  --footer-text: var(--primary-fg);
+  --input-bg: var(--surface);
+  --input-border: var(--border);
+  --focus-ring: var(--accent);
 }
 
 @theme inline {
@@ -79,6 +93,30 @@ body {
 [data-ui-radius="pill"] select.rounded-xl,
 [data-ui-radius="pill"] textarea.rounded-xl {
   border-radius: 18px !important;
+}
+
+/* Modular Theme Studio v2 Global Token Support */
+[data-theme-mode="modular"] body {
+  font-size: var(--ui-base-size);
+  font-weight: var(--ui-body-weight);
+  line-height: var(--ui-line-height);
+  letter-spacing: var(--ui-letter-spacing);
+}
+
+[data-theme-mode="modular"] .modular-card {
+  border-radius: var(--ui-card-radius);
+  border-width: var(--ui-border-width);
+  box-shadow: var(--ui-card-shadow);
+}
+
+[data-theme-mode="modular"] .modular-btn {
+  border-radius: var(--ui-btn-radius);
+}
+
+[data-theme-mode="modular"] .modular-input {
+  border-radius: var(--ui-input-radius);
+  background-color: var(--input-bg);
+  border-color: var(--input-border);
 }
 
 /* Smooth custom scrollbar */

@@ -2,6 +2,11 @@ import type { Metadata, Viewport } from "next";
 import type { CSSProperties } from "react";
 import { getSiteSettings } from "@/lib/queries";
 import { resolveThemeVariables } from "@/lib/themes";
+import {
+  resolveActiveSeasonRule,
+  resolveActiveThemeStudioConfig,
+  resolveThemeStudioVariables,
+} from "@/lib/theme-studio";
 import { getRuntimeEnvInfo } from "@/lib/env";
 import { VisitTracker } from "@/components/VisitTracker";
 import { SessionPersistenceGuard } from "@/components/SessionPersistenceGuard";
@@ -49,14 +54,21 @@ export default async function RootLayout({
   children: React.ReactNode;
 }>) {
   const settings = await getSiteSettings();
-  const themeVars = resolveThemeVariables(settings);
-  const uiRadius = settings.border_radius ?? "soft";
   const { isDevEnvironment, branchName } = getRuntimeEnvInfo();
+  const modularConfig = resolveActiveThemeStudioConfig(settings, isDevEnvironment);
+  const activeModularSeason = modularConfig
+    ? resolveActiveSeasonRule(modularConfig, settings.studio_timezone)
+    : null;
+  const themeVars = modularConfig
+    ? resolveThemeStudioVariables(modularConfig, activeModularSeason)
+    : resolveThemeVariables(settings);
+  const uiRadius = modularConfig ? "modular" : settings.border_radius ?? "soft";
 
   return (
     <html
       lang="es"
       data-ui-radius={uiRadius}
+      data-theme-mode={modularConfig ? "modular" : "classic"}
       style={themeVars as CSSProperties}
     >
       <head>
@@ -68,10 +80,10 @@ export default async function RootLayout({
         />
         <link
           rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Montserrat:wght@400;500;600;700&family=Playfair+Display:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Prata&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&family=Montserrat:wght@400;500;600;700&family=Playfair+Display:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Prata&display=swap"
         />
       </head>
-      <body className="min-h-screen bg-bg text-fg antialiased selection:bg-accent/25">
+      <body className="min-h-screen bg-bg text-fg antialiased selection:bg-accent/25 overflow-x-hidden">
         {isDevEnvironment && <DevEnvironmentBanner branchName={branchName} />}
         <SessionPersistenceGuard />
         <VisitTracker />
@@ -85,9 +97,10 @@ export default async function RootLayout({
           startDate={settings.seasonal_start_date}
           endDate={settings.seasonal_end_date}
           studioTimezone={settings.studio_timezone || "America/Bogota"}
+          modularSeason={modularConfig ? activeModularSeason : undefined}
         />
         {children}
-        <PwaInstallPrompt brandName={settings.brand_name} />
+        <PwaInstallPrompt brandName={modularConfig?.brand.name || settings.brand_name} />
       </body>
     </html>
   );
