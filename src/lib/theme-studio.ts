@@ -603,7 +603,7 @@ export const DEFAULT_NATURAL_SPA_CONFIG: ThemeStudioConfig = {
       priority: 20,
       bannerText: "❄️ Felices Fiestas · Agenda tu cita navideña con anticipación ✦",
       bannerImageUrl: "",
-      keepBasePalette: false,
+      keepBasePalette: true,
       palette: {
         primary: "#8A2020",
         accent: "#BD8055",

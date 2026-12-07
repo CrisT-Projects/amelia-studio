@@ -347,7 +347,7 @@ export function ModularLandingPage({
                               className="flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-bg/70 px-3.5 py-2.5"
                             >
                               <div className="min-w-0">
-                                <p className="text-xs sm:text-sm font-medium text-fg truncate">
+                                <p className="text-xs sm:text-sm font-medium text-fg leading-snug line-clamp-2">
                                   {svc.name}
                                 </p>
                                 <p className="text-[11px] text-muted-fg">
@@ -813,8 +813,18 @@ export function ModularLandingPage({
                           <span className="text-[11px] sm:text-xs font-semibold">
                             {day.short}
                           </span>
-                          <span className="mt-0.5 text-[10px]">
-                            {isOpen ? "Abierto" : "—"}
+                          <span className="mt-1 flex items-center justify-center text-[10px]">
+                            {isOpen ? (
+                              <>
+                                <span className="hidden sm:inline">Abierto</span>
+                                <span
+                                  className="sm:hidden inline-block h-1.5 w-1.5 rounded-full bg-primary"
+                                  aria-label="Abierto"
+                                />
+                              </>
+                            ) : (
+                              <span>—</span>
+                            )}
                           </span>
                         </div>
                       );
