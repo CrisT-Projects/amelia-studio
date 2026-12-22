@@ -21,6 +21,7 @@ import {
   sendClientBookingCancelledEmail,
   sendClientBookingConfirmedEmail,
   sendClientBookingPendingEmail,
+  sendClientBookingUpdatedByAdminEmail,
   sendPromotionalAnnouncementEmail,
   type BroadcastEmailResult,
 } from "@/lib/email";
@@ -614,6 +615,315 @@ export async function adminBookOrRescheduleAppointmentAction(
       ok: false,
       error:
         err instanceof Error ? err.message : "Error agendando la cita.",
+    };
+  }
+}
+
+export interface AdminModifyAppointmentInput {
+  appointmentId: string;
+  clientName: string;
+  clientEmail: string;
+  mainServices: { id: string; quantity: number }[];
+  addons: { id: string; quantity: number }[];
+  appointmentDate: string; // YYYY-MM-DD
+  startTime: string; // HH:MM or HH:MM:SS
+  status?: AppointmentStatus;
+  notes?: string;
+  notifyClient?: boolean;
+}
+
+const STATUS_LABELS_ES: Record<AppointmentStatus, string> = {
+  pending: "Pendiente por confirmar",
+  confirmed: "Confirmada",
+  completed: "Completada",
+  cancelled: "Cancelada",
+};
+
+/**
+ * Allows the administrator to modify ANY existing appointment in ANY status
+ * (pending, confirmed, completed, cancelled) — updating services, addons,
+ * date, time, notes, and optionally status, with optional client notification.
+ */
+export async function adminModifyAppointmentAction(
+  input: AdminModifyAppointmentInput
+): Promise<
+  { ok: true; appointment: Appointment } | { ok: false; error: string }
+> {
+  try {
+    const [{ profile: adminProfile }, settings] = await Promise.all([
+      requireAdmin(),
+      getAdminSiteSettings(),
+    ]);
+    const supabase = await createClient();
+
+    const { data: existingData, error: existingErr } = await supabase
+      .from("appointments")
+      .select("*")
+      .eq("id", input.appointmentId)
+      .maybeSingle();
+
+    if (existingErr || !existingData) {
+      return { ok: false, error: "No se encontró la cita seleccionada." };
+    }
+
+    const existing = existingData as Appointment;
+
+    const cleanName = input.clientName.trim();
+    const cleanEmail = input.clientEmail.trim().toLowerCase();
+    if (!cleanName) {
+      return { ok: false, error: "Ingresa el nombre de la clienta." };
+    }
+
+    const requestedMain = Array.isArray(input.mainServices)
+      ? input.mainServices.filter((m) => m.quantity > 0)
+      : [];
+    if (requestedMain.length === 0) {
+      return { ok: false, error: "Selecciona al menos un servicio principal." };
+    }
+
+    const requestedIds = Array.from(
+      new Set([
+        ...requestedMain.map((m) => m.id),
+        ...(input.addons ?? []).filter((a) => a.quantity > 0).map((a) => a.id),
+      ])
+    );
+
+    const { data: servicesData, error: servicesError } = await supabase
+      .from("services")
+      .select("*")
+      .in("id", requestedIds);
+
+    if (servicesError || !servicesData) {
+      return { ok: false, error: "No se pudieron cargar los servicios." };
+    }
+
+    const servicesMap = new Map<string, Service>(
+      (servicesData as Service[]).map((s) => [s.id, s])
+    );
+
+    const resolvedMainServices: AppointmentAddon[] = [];
+    let mainDuration = 0;
+    let mainPrice = 0;
+
+    for (const reqMain of requestedMain) {
+      const svc = servicesMap.get(reqMain.id);
+      if (!svc || svc.category !== "main") continue;
+      const qty = Math.min(10, Math.max(1, Math.floor(reqMain.quantity)));
+      resolvedMainServices.push({
+        id: svc.id,
+        name: svc.name,
+        quantity: qty,
+        unit_price: Number(svc.price),
+        unit_duration: svc.duration_minutes,
+      });
+      mainDuration += svc.duration_minutes * qty;
+      mainPrice += Number(svc.price) * qty;
+    }
+
+    if (resolvedMainServices.length === 0) {
+      return { ok: false, error: "Selecciona un servicio principal válido." };
+    }
+
+    const resolvedAddons: AppointmentAddon[] = [];
+    let addonsDuration = 0;
+    let addonsPrice = 0;
+
+    for (const reqAddon of input.addons ?? []) {
+      if (reqAddon.quantity <= 0) continue;
+      const svc = servicesMap.get(reqAddon.id);
+      if (!svc || svc.category !== "addon") continue;
+      const qty = Math.min(20, Math.max(1, Math.floor(reqAddon.quantity)));
+      resolvedAddons.push({
+        id: svc.id,
+        name: svc.name,
+        quantity: qty,
+        unit_price: Number(svc.price),
+        unit_duration: svc.duration_minutes,
+      });
+      addonsDuration += svc.duration_minutes * qty;
+      addonsPrice += Number(svc.price) * qty;
+    }
+
+    const totalDurationMinutes = mainDuration + addonsDuration;
+    const subtotalPrice = mainPrice + addonsPrice;
+    const existingDiscount = Math.max(0, Number(existing.discount_amount) || 0);
+    const appliedDiscount = Math.min(existingDiscount, subtotalPrice);
+    const totalPrice = Math.max(0, subtotalPrice - appliedDiscount);
+
+    const summaryMainName = formatMainServicesSummary(resolvedMainServices);
+    const startMin = timeToMinutes(input.startTime);
+    const endMin = startMin + totalDurationMinutes;
+    const normalizedStart = minutesToTime(startMin);
+    const normalizedEnd = minutesToTime(endMin);
+
+    const targetStatus: AppointmentStatus =
+      input.status === "pending" ||
+      input.status === "confirmed" ||
+      input.status === "completed" ||
+      input.status === "cancelled"
+        ? input.status
+        : existing.status;
+
+    // Resolve client_id if email changed to another registered client
+    let resolvedClientId = existing.client_id;
+    if (cleanEmail && cleanEmail !== (existing.client_email || "").toLowerCase()) {
+      const { data: matchedProfile } = await supabase
+        .from("profiles")
+        .select("id")
+        .ilike("email", cleanEmail)
+        .maybeSingle();
+      if (matchedProfile?.id) {
+        resolvedClientId = matchedProfile.id;
+      }
+    }
+
+    const baseUpdatePayload = {
+      client_id: resolvedClientId,
+      client_name: cleanName,
+      client_email: cleanEmail || existing.client_email || adminProfile.email,
+      main_service_id: resolvedMainServices[0].id,
+      main_service_name: summaryMainName,
+      main_service_price: mainPrice,
+      main_service_duration: mainDuration,
+      selected_services: resolvedMainServices,
+      addons: resolvedAddons,
+      appointment_date: input.appointmentDate,
+      start_time: normalizedStart,
+      end_time: normalizedEnd,
+      total_duration_minutes: totalDurationMinutes,
+      total_price: totalPrice,
+      discount_amount: appliedDiscount,
+      notes: (input.notes ?? "").trim().slice(0, 500),
+    };
+
+    // Handle DB trigger guarded transitions smoothly for admin:
+    // - cancelled -> confirmed/completed: validate slot via pending first, then apply targetStatus
+    // - pending -> completed: move to confirmed first, then completed
+    const needsTwoStepTransition =
+      (existing.status === "cancelled" &&
+        (targetStatus === "confirmed" || targetStatus === "completed")) ||
+      (existing.status === "pending" && targetStatus === "completed");
+
+    let updatedRow: Appointment | null = null;
+
+    if (needsTwoStepTransition) {
+      const intermediateStatus: AppointmentStatus =
+        existing.status === "cancelled" ? "pending" : "confirmed";
+
+      const { error: step1Err } = await supabase
+        .from("appointments")
+        .update({ ...baseUpdatePayload, status: intermediateStatus })
+        .eq("id", existing.id);
+
+      if (step1Err) {
+        return {
+          ok: false,
+          error:
+            step1Err.message ||
+            "No se pudo guardar el nuevo horario. Verifica que esté disponible.",
+        };
+      }
+
+      if (existing.status === "cancelled" && targetStatus === "completed") {
+        const { error: step1bErr } = await supabase
+          .from("appointments")
+          .update({ status: "confirmed" })
+          .eq("id", existing.id);
+        if (step1bErr) {
+          return { ok: false, error: step1bErr.message };
+        }
+      }
+
+      const { data: finalData, error: step2Err } = await supabase
+        .from("appointments")
+        .update({ status: targetStatus })
+        .eq("id", existing.id)
+        .select("*")
+        .single();
+
+      if (step2Err || !finalData) {
+        return {
+          ok: false,
+          error:
+            step2Err?.message ||
+            "No se pudo actualizar el estado final de la cita.",
+        };
+      }
+      updatedRow = finalData as Appointment;
+    } else {
+      const { data, error: updateErr } = await supabase
+        .from("appointments")
+        .update({ ...baseUpdatePayload, status: targetStatus })
+        .eq("id", existing.id)
+        .select("*")
+        .single();
+
+      if (updateErr || !data) {
+        return {
+          ok: false,
+          error:
+            updateErr?.message ||
+            "No se pudo modificar la cita. Verifica que el horario esté disponible.",
+        };
+      }
+      updatedRow = data as Appointment;
+    }
+
+    const shouldNotify =
+      Boolean(input.notifyClient) &&
+      Boolean(cleanEmail) &&
+      cleanEmail !== adminProfile.email.toLowerCase();
+
+    if (shouldNotify && updatedRow) {
+      const details = {
+        id: updatedRow.id,
+        brandName: settings.brand_name,
+        clientName: updatedRow.client_name,
+        clientEmail: cleanEmail,
+        appointmentDate: updatedRow.appointment_date,
+        startTime: updatedRow.start_time,
+        endTime: updatedRow.end_time,
+        mainServiceName: updatedRow.main_service_name,
+        mainServicePrice: Number(updatedRow.main_service_price),
+        mainServiceDuration: updatedRow.main_service_duration,
+        addons: resolvedAddons,
+        totalDurationMinutes,
+        totalPrice,
+        currencyCode: settings.currency_code,
+        currencyLocale: settings.currency_locale,
+        notes: updatedRow.notes,
+        timezone: settings.studio_timezone || "America/Bogota",
+        studioReplyTo: settings.notification_email,
+        statusLabel: STATUS_LABELS_ES[updatedRow.status],
+      };
+
+      await Promise.all([
+        sendClientBookingUpdatedByAdminEmail(details),
+        sendPushToUser(
+          { userId: updatedRow.client_id, email: cleanEmail },
+          {
+            title: `✏️ Cita actualizada · ${settings.brand_name}`,
+            body: `Tu cita de ${updatedRow.main_service_name} quedó para el ${formatDateSpanish(
+              updatedRow.appointment_date
+            )} a las ${formatTime12h(updatedRow.start_time)} (${
+              STATUS_LABELS_ES[updatedRow.status]
+            }).`,
+            url: "/reservar?tab=history",
+            tag: `admin-modified-${updatedRow.id}`,
+          },
+          supabase
+        ),
+      ]);
+    }
+
+    revalidatePath("/admin");
+    revalidatePath("/reservar");
+    return { ok: true, appointment: updatedRow };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : "Error modificando la cita.",
     };
   }
 }

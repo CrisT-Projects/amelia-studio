@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Edit3,
   Filter,
   Loader2,
   RefreshCw,
@@ -49,6 +50,7 @@ interface AdminAgendaCalendarProps {
   updatingApptId: string | null;
   onStatusChange: (appointmentId: string, status: AppointmentStatus) => void;
   onReschedule: (appt: Appointment) => void;
+  onEditAppointment?: (appt: Appointment) => void;
   onDeleteCancelled?: (appointmentId: string) => void;
   onOpenDayList?: (isoDate: string) => void;
 }
@@ -202,6 +204,7 @@ export function AdminAgendaCalendar({
   updatingApptId,
   onStatusChange,
   onReschedule,
+  onEditAppointment,
   onDeleteCancelled,
   onOpenDayList,
 }: AdminAgendaCalendarProps) {
@@ -1128,13 +1131,27 @@ export function AdminAgendaCalendar({
                 </p>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => onSelectAppointment(null)}
-              className="rounded-full p-1.5 text-muted-fg hover:bg-surface-muted cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              {onEditAppointment && (
+                <button
+                  type="button"
+                  onClick={() => onEditAppointment(selectedAppointment)}
+                  title="Modificar reserva"
+                  aria-label="Modificar reserva"
+                  className="rounded-full p-1.5 text-muted-fg hover:bg-accent/15 hover:text-accent transition cursor-pointer"
+                >
+                  <Edit3 className="h-4 w-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onSelectAppointment(null)}
+                aria-label="Cerrar detalle"
+                className="rounded-full p-1.5 text-muted-fg hover:bg-surface-muted cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
