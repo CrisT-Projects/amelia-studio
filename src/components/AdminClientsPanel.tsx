@@ -8,6 +8,7 @@ import {
   Loader2,
   Mail,
   Phone,
+  Plus,
   RefreshCw,
   Search,
   Sparkles,
@@ -22,6 +23,7 @@ interface AdminClientsPanelProps {
   loading: boolean;
   settings: SiteSettings;
   onRefresh: () => void;
+  onBookForClient: (client: ClientDirectoryEntry) => void;
 }
 
 const MONTHS_ES = [
@@ -64,6 +66,7 @@ export function AdminClientsPanel({
   loading,
   settings,
   onRefresh,
+  onBookForClient,
 }: AdminClientsPanelProps) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<
@@ -292,33 +295,44 @@ export function AdminClientsPanel({
             return (
               <div
                 key={client.id}
-                className="flex min-w-0 flex-col justify-between gap-3 rounded-2xl border border-border bg-surface p-4 sm:p-5 shadow-xs transition hover:border-accent/45"
+                className="relative flex min-w-0 flex-col justify-between gap-3 rounded-2xl border border-border bg-surface p-4 sm:p-5 shadow-xs transition hover:border-accent/45"
               >
                 <div className="space-y-2.5 min-w-0">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
                       <h3 className="font-display text-xl font-semibold text-fg leading-snug break-words">
                         {client.full_name}
                       </h3>
                       <p className="text-[11px] text-muted-fg">
                         Registrada el {formatRegistrationDate(client.created_at)}
                       </p>
+                      {(isBirthdayThisMonth || client.hasPushEnabled) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {isBirthdayThisMonth && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/15 px-2.5 py-0.5 text-[10px] font-semibold text-accent">
+                              <Sparkles className="h-3 w-3" />
+                              Cumple este mes
+                            </span>
+                          )}
+                          {client.hasPushEnabled && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-600/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                              <BellRing className="h-3 w-3" />
+                              Push
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      {isBirthdayThisMonth && (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/15 px-2.5 py-0.5 text-[10px] font-semibold text-accent">
-                          <Sparkles className="h-3 w-3" />
-                          Cumple este mes
-                        </span>
-                      )}
-                      {client.hasPushEnabled && (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-600/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                          <BellRing className="h-3 w-3" />
-                          Push
-                        </span>
-                      )}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onBookForClient(client)}
+                      title={`Agendar cita para ${client.full_name}`}
+                      aria-label={`Agendar cita para ${client.full_name}`}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg shadow-xs transition hover:opacity-90 active:scale-95 cursor-pointer"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
                   </div>
 
                   {/* Contact & Birthday Info */}

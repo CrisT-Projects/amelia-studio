@@ -213,9 +213,12 @@ export function AdminDashboard({
   const [loadingAgenda, setLoadingAgenda] = useState<boolean>(false);
   const [updatingApptId, setUpdatingApptId] = useState<string | null>(null);
 
-  // Admin Book / Reschedule Modal & Share QR Modal state
+  // Admin Book / Reschedule / Edit Modal & Share QR Modal state
   const [bookingModalOpen, setBookingModalOpen] = useState<boolean>(false);
   const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null);
+  const [editingApptTarget, setEditingApptTarget] = useState<Appointment | null>(null);
+  const [prefilledClientTarget, setPrefilledClientTarget] =
+    useState<ClientDirectoryEntry | null>(null);
   const [shareModalOpen, setShareModalOpen] = useState<boolean>(false);
 
   // ==================== ANALYTICS & PROMOTIONS STATE ====================
@@ -733,26 +736,73 @@ export function AdminDashboard({
 
   function openNewBookingModal() {
     setRescheduleTarget(null);
+    setEditingApptTarget(null);
+    setPrefilledClientTarget(null);
     setBookingModalOpen(true);
   }
 
   function openRescheduleModal(appt: Appointment) {
+    setEditingApptTarget(null);
+    setPrefilledClientTarget(null);
     setRescheduleTarget(appt);
     setBookingModalOpen(true);
   }
 
-  function handleAdminBookingSuccess(created: Appointment) {
+  function openEditAppointmentModal(appt: Appointment) {
+    setRescheduleTarget(null);
+    setPrefilledClientTarget(null);
+    setEditingApptTarget(appt);
+    setBookingModalOpen(true);
+  }
+
+  function openBookForClientModal(client: ClientDirectoryEntry) {
+    setRescheduleTarget(null);
+    setEditingApptTarget(null);
+    setPrefilledClientTarget(client);
+    setBookingModalOpen(true);
+  }
+
+  function handleAdminBookingSuccess(
+    saved: Appointment,
+    mode: "created" | "rescheduled" | "modified"
+  ) {
+    const actionWord =
+      mode === "modified"
+        ? "modificada"
+        : mode === "rescheduled"
+        ? "reagendada"
+        : "agendada";
+
     notify(
       "success",
-      `Cita ${rescheduleTarget ? "reagendada" : "agendada"} para ${
-        created.client_name
-      } el ${created.appointment_date} a las ${formatTime12h(created.start_time)}.`
+      `Cita ${actionWord} para ${saved.client_name} el ${saved.appointment_date} a las ${formatTime12h(
+        saved.start_time
+      )}.`
     );
+
+    if (selectedCalAppt?.id === saved.id) {
+      setSelectedCalAppt(saved);
+    }
+
     refreshGlobalStats();
+
+    if (clientsLoaded) {
+      loadClients();
+    }
+
     if (agendaDisplay === "calendar") {
-      loadCalendarAgenda(calendarGranularity, created.appointment_date);
+      loadCalendarAgenda(calendarGranularity, saved.appointment_date);
+    } else if (listMode === "upcoming") {
+      loadListAgenda("ALL_UPCOMING", "upcoming");
+    } else if (listMode.startsWith("status_")) {
+      const statusKey = listMode.replace("status_", "") as
+        | "all"
+        | "pending"
+        | "confirmed"
+        | "completed";
+      loadStatusFilteredList(statusKey);
     } else {
-      loadListAgenda(created.appointment_date, "day");
+      loadListAgenda(saved.appointment_date, "day");
     }
   }
 
@@ -1857,6 +1907,7 @@ export function AdminDashboard({
                 updatingApptId={updatingApptId}
                 onStatusChange={handleStatusChange}
                 onReschedule={openRescheduleModal}
+                onEditAppointment={openEditAppointmentModal}
                 onDeleteCancelled={handleDeleteCancelledAppointment}
                 onOpenDayList={(isoDate) => {
                   setAgendaDisplay("list");
@@ -1949,9 +2000,20 @@ export function AdminDashboard({
                       {appointments.map((appt) => (
                         <div
                           key={appt.id}
-                          className="flex flex-col justify-between gap-3 rounded-2xl border border-border bg-surface p-4 sm:p-5 shadow-xs lg:flex-row lg:items-center"
+                          className="relative flex flex-col justify-between gap-3 rounded-2xl border border-border bg-surface p-4 sm:p-5 shadow-xs lg:flex-row lg:items-center"
                         >
-                          <div className="space-y-1">
+                          {/* Small Top-Right Edit Pencil (available in ANY status) */}
+                          <button
+                            type="button"
+                            onClick={() => openEditAppointmentModal(appt)}
+                            title="Modificar reserva"
+                            aria-label={`Modificar reserva de ${appt.client_name}`}
+                            className="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-lg border border-border/70 bg-bg/70 text-muted-fg transition hover:border-accent/50 hover:bg-accent/10 hover:text-accent cursor-pointer"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+
+                          <div className="space-y-1 pr-9 lg:pr-0">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-2.5 py-0.5 text-xs font-semibold text-fg">
                                 <Clock className="h-3.5 w-3.5 text-accent" />
@@ -2015,7 +2077,7 @@ export function AdminDashboard({
                           </div>
 
                           {/* Contextual Status Controls */}
-                          <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-3 lg:border-0 lg:pt-0 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-3 lg:border-0 lg:pt-0 lg:pr-9 shrink-0">
                             {appt.status === "pending" && (
                               <button
                                 type="button"
@@ -3272,6 +3334,7 @@ export function AdminDashboard({
             loading={loadingClients}
             settings={settings}
             onRefresh={loadClients}
+            onBookForClient={openBookForClientModal}
           />
         )}
 
@@ -3374,14 +3437,18 @@ export function AdminDashboard({
         )}
       </main>
 
-      {/* Admin Book / Reschedule Modal (No Notice Restrictions) */}
+      {/* Admin Book / Reschedule / Edit Modal (No Notice Restrictions) */}
       <AdminBookingModal
         open={bookingModalOpen}
         onClose={() => {
           setBookingModalOpen(false);
           setRescheduleTarget(null);
+          setEditingApptTarget(null);
+          setPrefilledClientTarget(null);
         }}
         rescheduleFrom={rescheduleTarget}
+        editingAppointment={editingApptTarget}
+        prefilledClient={prefilledClientTarget}
         services={services}
         blockedDates={blockedDates}
         settings={settings}

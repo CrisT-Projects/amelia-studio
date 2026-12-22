@@ -946,6 +946,86 @@ export async function sendAppointmentModifiedClientEmail(
   });
 }
 
+/** Sent to the client when the administrator modifies an existing appointment. */
+export async function sendClientBookingUpdatedByAdminEmail(
+  payload: ClientNotificationEmailPayload & { statusLabel: string }
+) {
+  if (!payload.clientEmail?.trim()) {
+    return { sent: false, reason: "missing_client_email" };
+  }
+
+  const myAppointmentsUrl = `${getBaseSiteUrl()}/reservar?tab=history`;
+  const googleCalUrl = buildGoogleCalendarUrl({
+    id: payload.id ?? "amelia-booking",
+    brandName: payload.brandName,
+    appointmentDate: payload.appointmentDate,
+    startTime: payload.startTime,
+    endTime: payload.endTime,
+    mainServiceName: payload.mainServiceName,
+    addons: payload.addons,
+    totalDurationMinutes: payload.totalDurationMinutes,
+    totalPrice: payload.totalPrice,
+    currencyCode: payload.currencyCode,
+    currencyLocale: payload.currencyLocale,
+    clientName: payload.clientName,
+    clientEmail: payload.clientEmail,
+    notes: payload.notes,
+    timezone: payload.timezone || "America/Bogota",
+    perspective: "client",
+  });
+
+  const firstName = payload.clientName.trim().split(" ")[0] || "Hola";
+  const subject = `Tu cita fue actualizada — ${payload.brandName}`;
+
+  const html = `
+    <div style="font-family:'Helvetica Neue',Arial,sans-serif;background:#f6efe7;padding:32px 16px;color:#1b1410;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #decbb6;border-radius:16px;overflow:hidden;">
+        <div style="height:6px;background:linear-gradient(90deg,#1c1410,#a86434);"></div>
+        <div style="background:#1c1410;color:#fcf7f1;padding:24px 28px;">
+          <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">Actualización de Cita</p>
+          <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.12em;">${escapeHtml(
+            payload.brandName
+          )}</h1>
+        </div>
+        <div style="padding:28px;">
+          <div style="display:inline-block;background:#f6efe7;border:1px solid #decbb6;color:#1c1410;font-size:12px;font-weight:600;padding:5px 12px;border-radius:999px;margin-bottom:16px;">
+            ✦ Estado: ${escapeHtml(payload.statusLabel)}
+          </div>
+
+          <p style="margin:0 0 18px;font-size:15px;color:#4a433d;line-height:1.55;">
+            ¡Hola <strong>${escapeHtml(firstName)}</strong>! Hemos actualizado los detalles de tu reserva en <strong>${escapeHtml(
+              payload.brandName
+            )}</strong>. Aquí tienes el resumen vigente de tu cita:
+          </p>
+
+          ${renderSummaryRows(payload, false)}
+
+          <div style="text-align:center;margin-top:24px;">
+            <a href="${escapeHtml(
+              googleCalUrl
+            )}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#a86434;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;padding:12px 22px;border-radius:999px;margin:4px;">
+              Agregar a Google Calendar
+            </a>
+            <a href="${escapeHtml(
+              myAppointmentsUrl
+            )}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#1c1410;color:#fcf7f1;text-decoration:none;font-size:14px;font-weight:600;padding:12px 22px;border-radius:999px;margin:4px;">
+              Ver mis citas
+            </a>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  return sendEmail({
+    to: payload.clientEmail.trim(),
+    replyTo: payload.studioReplyTo,
+    brandName: payload.brandName,
+    subject,
+    html,
+  });
+}
+
 export interface PromoAnnouncementEmailPayload {
   brandName: string;
   studioReplyTo?: string;
