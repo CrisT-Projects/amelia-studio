@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, useTransition } from "react";
 import {
   AlertCircle,
+  Ban,
   Bell,
   Calendar,
   CheckCircle2,
@@ -15,10 +16,10 @@ import {
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
-  computeAvailableSlots,
   formatDateSpanish,
   formatTime12h,
   getLocalTodayISO,
+  isWorkingDay,
   minutesToTime,
   timeToMinutes,
 } from "@/lib/availability";
@@ -55,6 +56,14 @@ interface AdminBookingModalProps {
     appointment: Appointment,
     mode: "created" | "rescheduled" | "modified"
   ) => void;
+}
+
+interface AdminQuickSlot {
+  startTime: string; // HH:MM:SS
+  endTime: string;
+  startLabel: string;
+  isBlocked: boolean;
+  isBusy: boolean;
 }
 
 function normalizeTimeHHMMSS(raw: string): string {
@@ -101,7 +110,7 @@ export function AdminBookingModal({
   const [selectedDate, setSelectedDate] = useState(getLocalTodayISO());
   const [busySlots, setBusySlots] = useState<BusySlot[]>([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
-  const [selectedStartTime, setSelectedStartTime] = useState("");
+  const [selectedStartTime, setSelectedStartTime] = useState("09:00:00");
   const [bookingStatus, setBookingStatus] =
     useState<AppointmentStatus>("confirmed");
   const [notes, setNotes] = useState("");
@@ -115,6 +124,9 @@ export function AdminBookingModal({
     setError(null);
 
     const sourceAppt = editingAppointment ?? rescheduleFrom ?? null;
+    const defaultStart = normalizeTimeHHMMSS(
+      settings.work_start_time || "09:00:00"
+    );
 
     if (sourceAppt) {
       setClientName(sourceAppt.client_name);
@@ -152,7 +164,6 @@ export function AdminBookingModal({
       setAddonQty(nextAddons);
 
       if (editingAppointment) {
-        // Keep exact original date and start_time when editing an existing appointment
         setSelectedDate(editingAppointment.appointment_date);
         setSelectedStartTime(normalizeTimeHHMMSS(editingAppointment.start_time));
         setBookingStatus(editingAppointment.status);
@@ -166,7 +177,7 @@ export function AdminBookingModal({
             ? sourceAppt.appointment_date
             : getLocalTodayISO()
         );
-        setSelectedStartTime("");
+        setSelectedStartTime(normalizeTimeHHMMSS(sourceAppt.start_time));
         setBookingStatus("confirmed");
         setNotifyClientOnEdit(true);
       }
@@ -177,7 +188,7 @@ export function AdminBookingModal({
       setMainQty({});
       setAddonQty({});
       setSelectedDate(getLocalTodayISO());
-      setSelectedStartTime("");
+      setSelectedStartTime(defaultStart);
       setNotes("");
       setBookingStatus("confirmed");
       setNotifyClientOnEdit(true);
@@ -187,7 +198,7 @@ export function AdminBookingModal({
       setMainQty({});
       setAddonQty({});
       setSelectedDate(getLocalTodayISO());
-      setSelectedStartTime("");
+      setSelectedStartTime(defaultStart);
       setNotes("");
       setBookingStatus("confirmed");
       setNotifyClientOnEdit(true);
@@ -199,46 +210,36 @@ export function AdminBookingModal({
     prefilledClient,
     mainServices,
     addonServices,
+    settings.work_start_time,
   ]);
 
-  // Fetch busy slots for selected date (excluding the appointment currently being edited)
+  // Fetch existing non-cancelled appointments for selected date (informational indicators ONLY; never blocks admin!)
   useEffect(() => {
     if (!open || !selectedDate) return;
     let active = true;
     async function load() {
       setLoadingSlots(true);
-      // Preserve pre-selected original time when editing on its original date
-      if (
-        !editingAppointment ||
-        selectedDate !== editingAppointment.appointment_date
-      ) {
-        setSelectedStartTime("");
+      const supabase = createClient();
+      let query = supabase
+        .from("appointments")
+        .select("id, start_time, end_time")
+        .eq("appointment_date", selectedDate)
+        .neq("status", "cancelled");
+
+      if (editingAppointment) {
+        query = query.neq("id", editingAppointment.id);
       }
 
-      const supabase = createClient();
-      if (editingAppointment) {
-        const { data } = await supabase
-          .from("appointments")
-          .select("id, start_time, end_time")
-          .eq("appointment_date", selectedDate)
-          .neq("status", "cancelled")
-          .neq("id", editingAppointment.id);
-        if (!active) return;
-        setBusySlots(
-          Array.isArray(data)
-            ? data.map((row) => ({
-                start_time: row.start_time,
-                end_time: row.end_time,
-              }))
-            : []
-        );
-      } else {
-        const { data } = await supabase.rpc("get_busy_slots", {
-          p_date: selectedDate,
-        });
-        if (!active) return;
-        setBusySlots(Array.isArray(data) ? (data as BusySlot[]) : []);
-      }
+      const { data } = await query;
+      if (!active) return;
+      setBusySlots(
+        Array.isArray(data)
+          ? data.map((row) => ({
+              start_time: row.start_time,
+              end_time: row.end_time,
+            }))
+          : []
+      );
       setLoadingSlots(false);
     }
     load();
@@ -299,83 +300,106 @@ export function AdminBookingModal({
     () => blockedDates.filter((b) => b.blocked_date === selectedDate),
     [blockedDates, selectedDate]
   );
-  const isFullDayBlocked = blockedForDate.some(
-    (b) => !b.start_time && !b.end_time
+  const fullDayBlock = useMemo(
+    () => blockedForDate.find((b) => !b.start_time && !b.end_time) ?? null,
+    [blockedForDate]
   );
-  const blockedTimeSlots = blockedForDate
-    .filter((b) => b.start_time && b.end_time)
-    .map((b) => ({ start_time: b.start_time!, end_time: b.end_time! }));
+  const blockedTimeRanges = useMemo(
+    () =>
+      blockedForDate
+        .filter((b) => b.start_time && b.end_time)
+        .map((b) => ({
+          start: timeToMinutes(b.start_time!),
+          end: timeToMinutes(b.end_time!),
+          reason: b.reason,
+          startLabel: formatTime12h(b.start_time!),
+          endLabel: formatTime12h(b.end_time!),
+        })),
+    [blockedForDate]
+  );
+
+  const isDateWorking = useMemo(
+    () => isWorkingDay(selectedDate, settings.working_days),
+    [selectedDate, settings.working_days]
+  );
 
   const colombianHoliday = useMemo(
     () => getColombianHoliday(selectedDate),
     [selectedDate]
   );
 
-  // Admin completely bypasses min/max advance notice limits and Colombian holiday blocks!
-  const availableSlots = useMemo(() => {
-    const computed = computeAvailableSlots({
-      selectedDate,
-      totalDurationMinutes: totalDuration,
-      busySlots,
-      blockedTimeSlots,
-      workingDays: settings.working_days,
-      workStartTime: settings.work_start_time,
-      workEndTime: settings.work_end_time,
-      intervalMinutes: settings.slot_interval_minutes,
-      isBlockedDate: isFullDayBlocked,
-      bypassNoticeLimits: true,
-    });
+  // Unrestricted quick-pick slots for Admin (spans from min(06:00, workStart) to max(21:00, workEnd))
+  // EVERY slot is selectable even if blocked or busy; status badges are informational only!
+  const quickSlots = useMemo<AdminQuickSlot[]>(() => {
+    const step = Math.max(15, settings.slot_interval_minutes || 30);
+    const workStart = timeToMinutes(settings.work_start_time || "09:00:00");
+    const workEnd = timeToMinutes(settings.work_end_time || "18:00:00");
+    const startMin = Math.min(workStart, 7 * 60); // 7:00 AM
+    const endMin = Math.max(workEnd, 20 * 60); // 8:00 PM
+    const dur = Math.max(15, totalDuration || 30);
 
-    // When editing a cancelled appointment on its original date, always keep its original start time selectable
-    if (
-      editingAppointment &&
-      bookingStatus === "cancelled" &&
-      selectedDate === editingAppointment.appointment_date
-    ) {
-      const origStart = normalizeTimeHHMMSS(editingAppointment.start_time);
-      if (!computed.some((s) => s.startTime === origStart)) {
-        const endTime = minutesToTime(
-          timeToMinutes(origStart) + Math.max(15, totalDuration)
-        );
-        return [
-          {
-            startTime: origStart,
-            endTime,
-            startLabel: `${formatTime12h(origStart)} (original)`,
-            endLabel: formatTime12h(endTime),
-          },
-          ...computed,
-        ];
-      }
+    const busyIntervals = busySlots.map((slot) => ({
+      start: timeToMinutes(slot.start_time),
+      end: timeToMinutes(slot.end_time),
+    }));
+
+    const list: AdminQuickSlot[] = [];
+    for (let cursor = startMin; cursor <= endMin; cursor += step) {
+      const candidateEnd = cursor + dur;
+      const isBlocked =
+        Boolean(fullDayBlock) ||
+        blockedTimeRanges.some((b) => cursor < b.end && candidateEnd > b.start);
+      const isBusy = busyIntervals.some(
+        (b) => cursor < b.end && candidateEnd > b.start
+      );
+      const startTime = minutesToTime(cursor);
+      const endTime = minutesToTime(Math.min(23 * 60 + 59, candidateEnd));
+      list.push({
+        startTime,
+        endTime,
+        startLabel: formatTime12h(startTime),
+        isBlocked,
+        isBusy,
+      });
     }
-
-    return computed;
+    return list;
   }, [
-    selectedDate,
-    totalDuration,
-    busySlots,
-    blockedTimeSlots,
-    settings.working_days,
+    settings.slot_interval_minutes,
     settings.work_start_time,
     settings.work_end_time,
-    settings.slot_interval_minutes,
-    isFullDayBlocked,
-    editingAppointment,
-    bookingStatus,
+    totalDuration,
+    busySlots,
+    fullDayBlock,
+    blockedTimeRanges,
   ]);
 
-  // If currently selected start time is no longer in availableSlots after changing duration, clear it
-  useEffect(() => {
-    if (!open || loadingSlots || !selectedStartTime) return;
-    if (
-      availableSlots.length > 0 &&
-      !availableSlots.some((s) => s.startTime === selectedStartTime)
-    ) {
-      setSelectedStartTime("");
-    }
-  }, [open, loadingSlots, availableSlots, selectedStartTime]);
+  const selectedTimeInfo = useMemo(() => {
+    if (!selectedStartTime) return null;
+    const startMin = timeToMinutes(selectedStartTime);
+    const dur = Math.max(15, totalDuration || 30);
+    const endMin = Math.min(23 * 60 + 59, startMin + dur);
+    const endTime = minutesToTime(endMin);
+
+    const overlapsBlock =
+      Boolean(fullDayBlock) ||
+      blockedTimeRanges.some((b) => startMin < b.end && endMin > b.start);
+    const overlapsBusy = busySlots.some(
+      (b) => startMin < timeToMinutes(b.end_time) && endMin > timeToMinutes(b.start_time)
+    );
+
+    return {
+      startLabel: formatTime12h(selectedStartTime),
+      endLabel: formatTime12h(endTime),
+      overlapsBlock,
+      overlapsBusy,
+    };
+  }, [selectedStartTime, totalDuration, fullDayBlock, blockedTimeRanges, busySlots]);
 
   if (!open) return null;
+
+  const customTimeInputValue = selectedStartTime
+    ? selectedStartTime.slice(0, 5)
+    : "09:00";
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -451,10 +475,10 @@ export function AdminBookingModal({
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
               {isEditing
-                ? "Edición completa · Modo Admin"
+                ? "Edición sin restricciones · Modo Admin"
                 : isClientLocked
                 ? "Clienta registrada · Notificación automática"
-                : "Sin límite de antelación · Modo Admin"}
+                : "Sin restricciones de horario ni bloqueos · Modo Admin"}
             </p>
             <h2 className="font-display text-2xl font-semibold text-fg">
               {isEditing
@@ -684,66 +708,153 @@ export function AdminBookingModal({
             </div>
           )}
 
-          {/* Date & Time Slot (NO min/max restriction for admin!) */}
-          <div className="space-y-2">
-            <label className="block text-xs font-medium text-muted-fg">
-              Fecha (sin restricción de antelación · disponibilidad requerida:{" "}
-              <strong>{formatDuration(totalDuration)}</strong>)
-            </label>
-            <div className="relative">
-              <Calendar className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-fg" />
-              <input
-                type="date"
-                required
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="w-full rounded-xl border border-border bg-bg/50 py-2 pl-9 pr-3 text-sm text-fg focus:border-accent focus:outline-none"
-              />
+          {/* Unrestricted Date & Exact Time Picker (NO blocks, NO working-day or hour restrictions!) */}
+          <div className="space-y-2.5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-fg">
+                  Fecha (cualquier día)
+                </label>
+                <div className="relative">
+                  <Calendar className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-fg" />
+                  <input
+                    type="date"
+                    required
+                    value={selectedDate}
+                    onChange={(e) => setSelectedDate(e.target.value)}
+                    className="w-full rounded-xl border border-border bg-bg/50 py-2 pl-9 pr-3 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-fg">
+                  Hora exacta (cualquier horario)
+                </label>
+                <div className="relative">
+                  <Clock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-fg" />
+                  <input
+                    type="time"
+                    required
+                    value={customTimeInputValue}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val) {
+                        setSelectedStartTime(`${val}:00`);
+                      }
+                    }}
+                    className="w-full rounded-xl border border-border bg-bg/50 py-2 pl-9 pr-3 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                </div>
+              </div>
             </div>
 
-            {colombianHoliday && (
-              <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
-                <strong>Festivo en Colombia ({colombianHoliday.name})</strong>{" "}
-                · Bloqueado para clientas, tú como administradora sí puedes
-                agendar en esta fecha.
+            {/* Informational Admin Context Banners (never block saving) */}
+            {(fullDayBlock || !isDateWorking || colombianHoliday || blockedTimeRanges.length > 0) && (
+              <div className="space-y-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+                {fullDayBlock && (
+                  <p className="flex items-center gap-1.5">
+                    <Ban className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+                    <span>
+                      <strong>Día bloqueado ({fullDayBlock.reason})</strong> ·
+                      Como administradora puedes agendar igual.
+                    </span>
+                  </p>
+                )}
+                {!isDateWorking && (
+                  <p>
+                    <strong>Día no laborable</strong> en configuración pública ·
+                    Habilitado para ti como administradora.
+                  </p>
+                )}
+                {colombianHoliday && (
+                  <p>
+                    <strong>Festivo ({colombianHoliday.name})</strong> ·
+                    Bloqueado para clientas, habilitado para ti.
+                  </p>
+                )}
+                {!fullDayBlock && blockedTimeRanges.length > 0 && (
+                  <p>
+                    <strong>Bloqueo parcial:</strong>{" "}
+                    {blockedTimeRanges
+                      .map((b) => `${b.startLabel}–${b.endLabel}`)
+                      .join(", ")}{" "}
+                    · Puedes agendar libremente incluso en esa franja.
+                  </p>
+                )}
               </div>
             )}
 
-            {selectedMainList.length === 0 ? (
-              <p className="rounded-xl border border-border bg-bg/40 p-3 text-xs text-muted-fg">
-                Selecciona al menos un servicio principal para ver horarios.
-              </p>
-            ) : loadingSlots ? (
-              <div className="flex items-center gap-2 py-4 text-xs text-muted-fg">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Cargando bloques disponibles...
+            {/* Quick Select Time Grid (All hours selectable, with subtle informational tags) */}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-fg">
+                <span>
+                  Accesos rápidos ({formatDateSpanish(selectedDate)}):
+                </span>
+                {selectedTimeInfo && (
+                  <span className="font-semibold text-accent">
+                    {selectedTimeInfo.startLabel} – {selectedTimeInfo.endLabel}
+                  </span>
+                )}
               </div>
-            ) : availableSlots.length === 0 ? (
-              <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
-                No hay bloques continuos de {formatDuration(totalDuration)} el{" "}
-                {formatDateSpanish(selectedDate)}.
-              </p>
-            ) : (
-              <div className="grid grid-cols-3 gap-2 pt-1 sm:grid-cols-4">
-                {availableSlots.map((slot) => {
-                  const active = slot.startTime === selectedStartTime;
-                  return (
-                    <button
-                      key={slot.startTime}
-                      type="button"
-                      onClick={() => setSelectedStartTime(slot.startTime)}
-                      className={`rounded-xl border px-2 py-2 text-center text-xs font-semibold transition cursor-pointer ${
-                        active
-                          ? "border-accent bg-accent text-accent-fg"
-                          : "border-border bg-bg/40 text-fg hover:border-accent"
-                      }`}
-                    >
-                      {slot.startLabel}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+
+              {loadingSlots ? (
+                <div className="flex items-center gap-2 py-2 text-xs text-muted-fg">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Consultando agenda del día...
+                </div>
+              ) : (
+                <div className="grid max-h-44 grid-cols-3 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-4">
+                  {quickSlots.map((slot) => {
+                    const active = slot.startTime === selectedStartTime;
+                    return (
+                      <button
+                        key={slot.startTime}
+                        type="button"
+                        data-calendar-event="true"
+                        onClick={() => setSelectedStartTime(slot.startTime)}
+                        className={`flex flex-col items-center justify-center rounded-lg border px-2 py-1.5 text-center text-xs font-semibold transition cursor-pointer ${
+                          active
+                            ? "border-accent bg-accent text-accent-fg shadow-xs"
+                            : slot.isBusy
+                            ? "border-blue-300/80 bg-blue-50/70 text-blue-950 hover:border-accent"
+                            : slot.isBlocked
+                            ? "border-amber-300/90 bg-amber-50/70 text-amber-950 hover:border-accent"
+                            : "border-border bg-bg/40 text-fg hover:border-accent"
+                        }`}
+                      >
+                        <span>{slot.startLabel}</span>
+                        {(slot.isBusy || slot.isBlocked) && (
+                          <span
+                            className={`text-[9px] font-medium leading-tight ${
+                              active ? "opacity-90" : "opacity-75"
+                            }`}
+                          >
+                            {slot.isBusy
+                              ? "Con cita"
+                              : "Bloqueado"}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {selectedTimeInfo &&
+                (selectedTimeInfo.overlapsBusy ||
+                  selectedTimeInfo.overlapsBlock) && (
+                  <p className="text-[11px] text-amber-800">
+                    Nota:{" "}
+                    {selectedTimeInfo.overlapsBusy &&
+                    selectedTimeInfo.overlapsBlock
+                      ? "Este horario coincide con un bloqueo y otra cita, pero puedes guardarlo sin restricción."
+                      : selectedTimeInfo.overlapsBusy
+                      ? "Este horario se cruza con otra cita existente (se mostrarán lado a lado en el calendario)."
+                      : "Este horario está dentro de una franja bloqueada para clientas (permitido para administradora)."}
+                  </p>
+                )}
+            </div>
           </div>
 
           <div>
@@ -780,7 +891,7 @@ export function AdminBookingModal({
             <div className="space-y-0.5">
               <span className="inline-flex items-center gap-1.5 font-medium text-fg">
                 <Clock className="h-3.5 w-3.5 text-accent" />
-                Disponibilidad: {formatDuration(totalDuration)}
+                Duración: {formatDuration(totalDuration)}
               </span>
               {preservedDiscount > 0 && (
                 <p className="text-[11px] text-emerald-800">
