@@ -70,8 +70,8 @@ body {
   border-radius: 24px !important;
 }
 
-[data-ui-radius="pill"] button.rounded-xl,
-[data-ui-radius="pill"] a.rounded-xl {
+[data-ui-radius="pill"] button.rounded-xl:not([data-calendar-event="true"]),
+[data-ui-radius="pill"] a.rounded-xl:not([data-calendar-event="true"]) {
   border-radius: 9999px !important;
 }
 
