@@ -26,6 +26,19 @@ export async function POST(request: Request) {
       data: { user },
     } = await supabase.auth.getUser();
 
+    // Never count visits made by administrators
+    if (user?.id) {
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("id", user.id)
+        .maybeSingle();
+
+      if (profile?.role === "admin") {
+        return NextResponse.json({ ok: true, skipped: "admin" });
+      }
+    }
+
     await supabase.from("page_visits").insert({
       path: cleanPath,
       visitor_id: visitorId,

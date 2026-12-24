@@ -1,10 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, useTransition } from "react";
 import {
+  Award,
   BellRing,
   Cake,
   Calendar,
+  CheckCircle2,
+  Edit3,
   Loader2,
   Mail,
   Phone,
@@ -12,10 +15,16 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  UserPlus,
   Users,
+  X,
 } from "lucide-react";
 import { formatCurrency } from "@/lib/themes";
 import { formatDateSpanish } from "@/lib/availability";
+import {
+  adminCreateClientAction,
+  adminUpdateClientProfileAction,
+} from "@/app/admin/actions";
 import type { ClientDirectoryEntry, SiteSettings } from "@/lib/types";
 
 interface AdminClientsPanelProps {
@@ -24,6 +33,7 @@ interface AdminClientsPanelProps {
   settings: SiteSettings;
   onRefresh: () => void;
   onBookForClient: (client: ClientDirectoryEntry) => void;
+  onNotify?: (type: "success" | "error", message: string) => void;
 }
 
 const MONTHS_ES = [
@@ -67,6 +77,7 @@ export function AdminClientsPanel({
   settings,
   onRefresh,
   onBookForClient,
+  onNotify,
 }: AdminClientsPanelProps) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<
@@ -76,7 +87,98 @@ export function AdminClientsPanel({
     "recent" | "name" | "appointments" | "spent"
   >("recent");
 
+  // Create / Edit Client Modal State
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editingClient, setEditingClient] =
+    useState<ClientDirectoryEntry | null>(null);
+  const [formName, setFormName] = useState("");
+  const [formEmail, setFormEmail] = useState("");
+  const [formPhone, setFormPhone] = useState("");
+  const [formBirthDate, setFormBirthDate] = useState("");
+  const [formNotes, setFormNotes] = useState("");
+  const [formStampAdj, setFormStampAdj] = useState<number>(0);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
+
   const currentMonth = new Date().getMonth() + 1;
+
+  function openCreateModal() {
+    setEditingClient(null);
+    setFormName("");
+    setFormEmail("");
+    setFormPhone("");
+    setFormBirthDate("");
+    setFormNotes("");
+    setFormStampAdj(0);
+    setModalError(null);
+    setCreateOpen(true);
+  }
+
+  function openEditModal(client: ClientDirectoryEntry) {
+    setCreateOpen(false);
+    setEditingClient(client);
+    setFormName(client.full_name || "");
+    setFormEmail(client.email || "");
+    setFormPhone(client.phone || "");
+    setFormBirthDate(client.birth_date || "");
+    setFormNotes(client.notes || "");
+    setFormStampAdj(client.manualStampAdjustment ?? 0);
+    setModalError(null);
+  }
+
+  function closeModals() {
+    setCreateOpen(false);
+    setEditingClient(null);
+    setModalError(null);
+  }
+
+  function handleSaveClient(e: React.FormEvent) {
+    e.preventDefault();
+    setModalError(null);
+
+    startTransition(async () => {
+      if (editingClient) {
+        const res = await adminUpdateClientProfileAction({
+          id: editingClient.id,
+          isManual: editingClient.isManual,
+          full_name: formName,
+          email: formEmail,
+          phone: formPhone,
+          birth_date: formBirthDate || null,
+          manual_stamp_adjustment: formStampAdj,
+          notes: formNotes,
+        });
+
+        if (!res.ok) {
+          setModalError(res.error);
+          return;
+        }
+        onNotify?.("success", `Perfil de ${formName.trim()} actualizado.`);
+        closeModals();
+        onRefresh();
+        return;
+      }
+
+      const res = await adminCreateClientAction({
+        full_name: formName,
+        email: formEmail,
+        phone: formPhone,
+        birth_date: formBirthDate || null,
+        notes: formNotes,
+      });
+
+      if (!res.ok) {
+        setModalError(res.error);
+        return;
+      }
+      onNotify?.(
+        "success",
+        `Clienta "${formName.trim()}" añadida al directorio.`
+      );
+      closeModals();
+      onRefresh();
+    });
+  }
 
   const stats = useMemo(() => {
     let birthdayMonth = 0;
@@ -143,19 +245,29 @@ export function AdminClientsPanel({
             Directorio de Clientas
           </h2>
           <p className="mt-0.5 text-xs text-muted-fg">
-            Consulta datos de registro, fechas de cumpleaños, historial de citas
-            y estado de alertas push.
+            Añade clientas, edita perfiles y sellos, consulta cumpleaños o
+            agenda una cita con el botón +.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onRefresh}
-          className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3.5 py-2 text-xs font-medium text-fg hover:bg-surface-muted transition cursor-pointer"
-        >
-          <RefreshCw className="h-3.5 w-3.5 text-accent" />
-          Actualizar
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 transition cursor-pointer"
+          >
+            <UserPlus className="h-3.5 w-3.5" />
+            Nueva clienta
+          </button>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3.5 py-2 text-xs font-medium text-fg hover:bg-surface-muted transition cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5 text-accent" />
+            Actualizar
+          </button>
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -245,9 +357,7 @@ export function AdminClientsPanel({
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={filter}
-            onChange={(e) =>
-              setFilter(e.target.value as typeof filter)
-            }
+            onChange={(e) => setFilter(e.target.value as typeof filter)}
             className="rounded-xl border border-border bg-bg/50 px-3 py-2 text-xs font-medium text-fg focus:border-accent focus:outline-none"
           >
             <option value="all">Todas ({stats.total})</option>
@@ -304,40 +414,64 @@ export function AdminClientsPanel({
                         {client.full_name}
                       </h3>
                       <p className="text-[11px] text-muted-fg">
-                        Registrada el {formatRegistrationDate(client.created_at)}
+                        {client.isManual ? "Añadida manualmente" : "Registrada"}{" "}
+                        el {formatRegistrationDate(client.created_at)}
                       </p>
-                      {(isBirthdayThisMonth || client.hasPushEnabled) && (
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          {isBirthdayThisMonth && (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/15 px-2.5 py-0.5 text-[10px] font-semibold text-accent">
-                              <Sparkles className="h-3 w-3" />
-                              Cumple este mes
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {client.isManual && (
+                          <span className="inline-flex items-center rounded-full border border-border bg-surface-muted px-2 py-0.5 text-[10px] font-semibold text-muted-fg">
+                            Manual
+                          </span>
+                        )}
+                        {typeof client.currentStamps === "number" &&
+                          typeof client.stampsRequired === "number" && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-2 py-0.5 text-[10px] font-semibold text-accent">
+                              <Award className="h-3 w-3" />
+                              {client.currentStamps}/{client.stampsRequired}{" "}
+                              sellos
                             </span>
                           )}
-                          {client.hasPushEnabled && (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-600/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                              <BellRing className="h-3 w-3" />
-                              Push
-                            </span>
-                          )}
-                        </div>
-                      )}
+                        {isBirthdayThisMonth && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/15 px-2.5 py-0.5 text-[10px] font-semibold text-accent">
+                            <Sparkles className="h-3 w-3" />
+                            Cumple este mes
+                          </span>
+                        )}
+                        {client.hasPushEnabled && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-600/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                            <BellRing className="h-3 w-3" />
+                            Push
+                          </span>
+                        )}
+                      </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onBookForClient(client)}
-                      title={`Agendar cita para ${client.full_name}`}
-                      aria-label={`Agendar cita para ${client.full_name}`}
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg shadow-xs transition hover:opacity-90 active:scale-95 cursor-pointer"
-                    >
-                      <Plus className="h-4 w-4" />
-                    </button>
+                    {/* Top-right Quick Actions: Edit Profile Pencil + Quick Book (+) */}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(client)}
+                        title={`Editar perfil de ${client.full_name}`}
+                        aria-label={`Editar perfil de ${client.full_name}`}
+                        className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-bg/70 text-muted-fg transition hover:border-accent hover:bg-accent/10 hover:text-accent cursor-pointer"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onBookForClient(client)}
+                        title={`Agendar cita para ${client.full_name}`}
+                        aria-label={`Agendar cita para ${client.full_name}`}
+                        className="flex h-8 w-8 items-center justify-center rounded-full bg-accent text-accent-fg shadow-xs transition hover:opacity-90 active:scale-95 cursor-pointer"
+                      >
+                        <Plus className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Contact & Birthday Info */}
                   <div className="space-y-1.5 text-xs text-fg">
-                    {client.email && (
+                    {client.email ? (
                       <a
                         href={`mailto:${client.email}`}
                         className="flex items-center gap-2 text-muted-fg hover:text-accent transition min-w-0"
@@ -345,6 +479,11 @@ export function AdminClientsPanel({
                         <Mail className="h-3.5 w-3.5 shrink-0 text-accent" />
                         <span className="truncate">{client.email}</span>
                       </a>
+                    ) : (
+                      <div className="flex items-center gap-2 text-muted-fg italic opacity-75">
+                        <Mail className="h-3.5 w-3.5 shrink-0 text-accent" />
+                        <span>Sin correo</span>
+                      </div>
                     )}
 
                     <div className="flex items-center gap-2 text-muted-fg">
@@ -417,6 +556,174 @@ export function AdminClientsPanel({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Create / Edit Client Modal */}
+      {(createOpen || editingClient) && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4 backdrop-blur-xs"
+          onClick={closeModals}
+        >
+          <div
+            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-accent/35 bg-surface p-5 sm:p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
+                  Directorio de Clientas
+                </p>
+                <h3 className="font-display text-2xl font-semibold text-fg">
+                  {editingClient ? "Editar perfil de clienta" : "Añadir nueva clienta"}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeModals}
+                className="rounded-full p-2 text-muted-fg hover:bg-surface-muted cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {modalError && (
+              <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+                {modalError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveClient} className="space-y-3">
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium text-muted-fg">
+                  Nombre completo *
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={formName}
+                  onChange={(e) => setFormName(e.target.value)}
+                  placeholder="Ej. María Fernanda Gómez"
+                  className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                />
+              </label>
+
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium text-muted-fg">
+                  Correo electrónico{" "}
+                  {editingClient && !editingClient.isManual
+                    ? "(cuenta registrada · solo lectura)"
+                    : "(recomendado para notificaciones)"}
+                </span>
+                <input
+                  type="email"
+                  readOnly={Boolean(editingClient && !editingClient.isManual)}
+                  value={formEmail}
+                  onChange={(e) => setFormEmail(e.target.value)}
+                  placeholder="clienta@correo.com"
+                  className={`w-full rounded-xl border border-border px-3 py-2 text-sm focus:outline-none ${
+                    editingClient && !editingClient.isManual
+                      ? "bg-surface-muted/70 text-muted-fg cursor-not-allowed"
+                      : "bg-bg/50 text-fg focus:border-accent"
+                  }`}
+                />
+              </label>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1 text-xs">
+                  <span className="font-medium text-muted-fg">Teléfono</span>
+                  <input
+                    type="tel"
+                    value={formPhone}
+                    onChange={(e) => setFormPhone(e.target.value)}
+                    placeholder="Ej. 300 123 4567"
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                </label>
+
+                <label className="block space-y-1 text-xs">
+                  <span className="font-medium text-muted-fg">
+                    Fecha de cumpleaños
+                  </span>
+                  <input
+                    type="date"
+                    value={formBirthDate}
+                    onChange={(e) => setFormBirthDate(e.target.value)}
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              {editingClient && (
+                <div className="rounded-2xl border border-border bg-bg/40 p-3 flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-fg">
+                      Ajuste manual de sellos
+                    </p>
+                    <p className="text-[11px] text-muted-fg">
+                      Suma o resta sellos extra por visitas previas.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setFormStampAdj((v) => Math.max(-20, v - 1))}
+                      className="h-7 w-7 rounded-full border border-border bg-surface text-xs font-bold cursor-pointer"
+                    >
+                      −
+                    </button>
+                    <span className="w-8 text-center text-sm font-bold text-accent">
+                      {formStampAdj >= 0 ? `+${formStampAdj}` : formStampAdj}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFormStampAdj((v) => Math.min(50, v + 1))}
+                      className="h-7 w-7 rounded-full bg-accent text-accent-fg text-xs font-bold cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(!editingClient || editingClient.isManual) && (
+                <label className="block space-y-1 text-xs">
+                  <span className="font-medium text-muted-fg">
+                    Notas internas (opcional)
+                  </span>
+                  <input
+                    type="text"
+                    value={formNotes}
+                    onChange={(e) => setFormNotes(e.target.value)}
+                    placeholder="Preferencias de color, alergias, etc."
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                </label>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={closeModals}
+                  className="rounded-xl border border-border px-4 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  {isPending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  {editingClient ? "Guardar cambios" : "Añadir clienta"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </section>

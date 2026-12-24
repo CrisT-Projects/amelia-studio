@@ -24,6 +24,12 @@ import { formatCurrency, formatDuration } from "@/lib/themes";
 import { formatMainServicesSummary } from "@/lib/service-sort";
 import { getColombianHoliday } from "@/lib/colombian-holidays";
 import {
+  computeBirthdayTierDiscount,
+  computeClientLoyaltySummary,
+  computeStampRewardDiscount,
+  resolveLoyaltyConfig,
+} from "@/lib/loyalty";
+import {
   sendAdminBookingCancelledEmail,
   sendAppointmentModifiedAdminEmail,
   sendAppointmentModifiedClientEmail,
@@ -57,19 +63,161 @@ export interface UpdateOwnAppointmentInput extends CreateAppointmentInput {
 
 async function resolvePromoForClient(params: {
   supabase: Awaited<ReturnType<typeof createClient>>;
+  clientId?: string;
+  profile?: import("@/lib/types").Profile;
+  settings?: import("@/lib/types").SiteSettings;
   rawCode?: string;
   subtotal: number;
+  selectedServiceIds?: string[];
   birthDate?: string | null;
   todayISO: string;
   currencyCode: string;
   currencyLocale: string;
 }): Promise<
-  | { ok: true; promo: Promotion | null; discountAmount: number; label: string }
+  | {
+      ok: true;
+      promo: Promotion | null;
+      appliedCode: string | null;
+      discountAmount: number;
+      label: string;
+      title: string;
+    }
   | { ok: false; error: string }
 > {
   const cleanCode = (params.rawCode ?? "").trim().toUpperCase();
   if (!cleanCode) {
-    return { ok: true, promo: null, discountAmount: 0, label: "" };
+    return {
+      ok: true,
+      promo: null,
+      appliedCode: null,
+      discountAmount: 0,
+      label: "",
+      title: "",
+    };
+  }
+
+  // Personal Club AMELIA codes: CLUB-CUMPLE (tiered birthday) & CLUB-SELLOS (stamp reward)
+  if (
+    (cleanCode === "CLUB-CUMPLE" || cleanCode === "CLUB-SELLOS") &&
+    params.clientId &&
+    params.profile &&
+    params.settings
+  ) {
+    const loyaltyCfg = resolveLoyaltyConfig(params.settings.loyalty_config);
+    const [apptsRes, servicesRes] = await Promise.all([
+      params.supabase
+        .from("appointments")
+        .select("status, appointment_date, promo_code")
+        .eq("client_id", params.clientId),
+      params.supabase.from("services").select("*").eq("is_active", true),
+    ]);
+
+    const summary = computeClientLoyaltySummary({
+      appointments: (apptsRes.data ?? []) as Pick<
+        Appointment,
+        "status" | "appointment_date" | "promo_code"
+      >[],
+      profile: params.profile,
+      config: loyaltyCfg,
+      services: (servicesRes.data ?? []) as Service[],
+      todayISO: params.todayISO,
+      currencyCode: params.currencyCode,
+      currencyLocale: params.currencyLocale,
+    });
+
+    if (cleanCode === "CLUB-CUMPLE") {
+      if (!loyaltyCfg.birthdayEnabled) {
+        return {
+          ok: false,
+          error: "El programa de cumpleaños no está activo en este momento.",
+        };
+      }
+      if (!params.profile.birth_date) {
+        return {
+          ok: false,
+          error: "Registra tu fecha de cumpleaños en Mi Perfil para usar este beneficio.",
+        };
+      }
+      if (!summary.isBirthdayMonth) {
+        return {
+          ok: false,
+          error: "Este beneficio solo está disponible durante tu mes de cumpleaños.",
+        };
+      }
+      if (summary.birthdayAlreadyRedeemedThisYear) {
+        return {
+          ok: false,
+          error: "Ya usaste tu descuento de cumpleaños este año.",
+        };
+      }
+      if (!summary.currentBirthdayTier || summary.currentBirthdayTier.discountValue <= 0) {
+        return {
+          ok: false,
+          error:
+            "Tu nivel actual aún no tiene descuento de cumpleaños. Completa más citas para subir de nivel.",
+        };
+      }
+
+      const discountAmount = computeBirthdayTierDiscount(
+        summary.currentBirthdayTier,
+        params.subtotal
+      );
+      const label =
+        summary.currentBirthdayTier.discountType === "percentage"
+          ? `${summary.currentBirthdayTier.discountValue}% (${summary.currentBirthdayTier.name})`
+          : `${formatCurrency(
+              summary.currentBirthdayTier.discountValue,
+              params.currencyCode,
+              params.currencyLocale
+            )} (${summary.currentBirthdayTier.name})`;
+
+      return {
+        ok: true,
+        promo: null,
+        appliedCode: "CLUB-CUMPLE",
+        discountAmount,
+        label,
+        title: `Cumpleaños Nivel ${summary.currentBirthdayTier.name}`,
+      };
+    }
+
+    if (cleanCode === "CLUB-SELLOS") {
+      if (!loyaltyCfg.stampsEnabled) {
+        return {
+          ok: false,
+          error: "La tarjeta de sellos no está activa en este momento.",
+        };
+      }
+      if (!summary.hasUnlockedStampReward) {
+        return {
+          ok: false,
+          error: `Te faltan ${summary.stampsRemaining} sellos para desbloquear tu premio.`,
+        };
+      }
+
+      const calc = computeStampRewardDiscount({
+        config: loyaltyCfg,
+        rewardService: summary.rewardService,
+        subtotal: params.subtotal,
+        selectedServiceIds: params.selectedServiceIds ?? [],
+      });
+
+      if (!calc.ok) {
+        return {
+          ok: false,
+          error: calc.error || "No se pudo aplicar el premio de sellos.",
+        };
+      }
+
+      return {
+        ok: true,
+        promo: null,
+        appliedCode: "CLUB-SELLOS",
+        discountAmount: calc.discountAmount,
+        label: summary.rewardLabel,
+        title: `🎁 Premio Fidelidad: ${loyaltyCfg.rewardTitle}`,
+      };
+    }
   }
 
   const { data, error } = await params.supabase
@@ -141,12 +289,20 @@ async function resolvePromoForClient(params: {
           params.currencyLocale
         )} de descuento`;
 
-  return { ok: true, promo, discountAmount, label };
+  return {
+    ok: true,
+    promo,
+    appliedCode: promo.code,
+    discountAmount,
+    label,
+    title: promo.title,
+  };
 }
 
 export async function validatePromoCodeAction(
   code: string,
-  subtotal: number
+  subtotal: number,
+  selectedServiceIds?: string[]
 ): Promise<
   | {
       ok: true;
@@ -172,8 +328,12 @@ export async function validatePromoCodeAction(
 
     const result = await resolvePromoForClient({
       supabase,
+      clientId: profile.id,
+      profile,
+      settings,
       rawCode: code,
       subtotal: Math.max(0, Number(subtotal) || 0),
+      selectedServiceIds: selectedServiceIds ?? [],
       birthDate: profile.birth_date,
       todayISO,
       currencyCode: settings.currency_code,
@@ -181,14 +341,14 @@ export async function validatePromoCodeAction(
     });
 
     if (!result.ok) return result;
-    if (!result.promo) {
+    if (!result.appliedCode) {
       return { ok: false, error: "Escribe un código para validarlo." };
     }
 
     return {
       ok: true,
-      code: result.promo.code,
-      title: result.promo.title,
+      code: result.appliedCode,
+      title: result.title,
       discountAmount: result.discountAmount,
       discountLabel: result.label,
     };
@@ -324,11 +484,15 @@ export async function createAppointmentAction(
     const tz = settings.studio_timezone || "America/Bogota";
     const todayISO = getNowInTimezone(tz).isoDate;
 
-    // Optional promo code validation
+    // Optional promo or Club AMELIA reward validation
     const promoResult = await resolvePromoForClient({
       supabase,
+      clientId: profile.id,
+      profile,
+      settings,
       rawCode: input.promoCode,
       subtotal: subtotalPrice,
+      selectedServiceIds: requestedIds,
       birthDate: profile.birth_date,
       todayISO,
       currencyCode: settings.currency_code,
@@ -418,7 +582,7 @@ export async function createAppointmentAction(
         end_time: normalizedEnd,
         total_duration_minutes: totalDurationMinutes,
         total_price: totalPrice,
-        promo_code: promoResult.promo?.code ?? null,
+        promo_code: promoResult.appliedCode,
         discount_amount: discountAmount,
         status: "pending",
         notes: (input.notes ?? "").trim().slice(0, 500),
@@ -433,6 +597,25 @@ export async function createAppointmentAction(
           insertError?.message ||
           "No fue posible completar la reserva. Intenta elegir otro horario.",
       };
+    }
+
+    if (
+      promoResult.appliedCode === "CLUB-CUMPLE" ||
+      promoResult.appliedCode === "CLUB-SELLOS"
+    ) {
+      await supabase
+        .from("loyalty_redemptions")
+        .insert({
+          client_id: profile.id,
+          reward_type:
+            promoResult.appliedCode === "CLUB-CUMPLE"
+              ? "birthday_tier"
+              : "stamp_reward",
+          appointment_id: inserted.id,
+          cycle_key: todayISO.slice(0, 4),
+          discount_amount: discountAmount,
+        })
+        .then(() => {});
     }
 
     const sharedDetails = {
@@ -450,10 +633,12 @@ export async function createAppointmentAction(
       totalPrice,
       currencyCode: settings.currency_code,
       currencyLocale: settings.currency_locale,
-      notes: promoResult.promo
+      notes: promoResult.appliedCode
         ? `${(input.notes ?? "").trim()}${
             input.notes?.trim() ? " · " : ""
-          }Bono aplicado: ${promoResult.promo.code} (-${formatCurrency(
+          }Beneficio aplicado: ${promoResult.appliedCode}${
+            promoResult.title ? ` (${promoResult.title})` : ""
+          } (-${formatCurrency(
             discountAmount,
             settings.currency_code,
             settings.currency_locale
@@ -650,8 +835,12 @@ export async function updateOwnAppointmentAction(
     // Validate optional promo (keep existing promo or apply new one)
     const promoResult = await resolvePromoForClient({
       supabase,
+      clientId: profile.id,
+      profile,
+      settings,
       rawCode: input.promoCode ?? existing.promo_code ?? "",
       subtotal: subtotalPrice,
+      selectedServiceIds: requestedIds,
       birthDate: profile.birth_date,
       todayISO,
       currencyCode: settings.currency_code,
@@ -740,7 +929,7 @@ export async function updateOwnAppointmentAction(
         end_time: normalizedEnd,
         total_duration_minutes: totalDurationMinutes,
         total_price: totalPrice,
-        promo_code: promoResult.promo?.code ?? null,
+        promo_code: promoResult.appliedCode,
         discount_amount: discountAmount,
         status: "pending",
         reminder_sent_at: null,
@@ -1106,4 +1295,66 @@ export async function cancelOwnAppointmentAction(
   revalidatePath("/reservar");
   revalidatePath("/admin");
   return { ok: true };
+}
+
+export async function updateOwnProfileAction(input: {
+  full_name: string;
+  phone: string;
+  birth_date?: string | null;
+}): Promise<
+  | { ok: true; profile: import("@/lib/types").Profile }
+  | { ok: false; error: string }
+> {
+  try {
+    const { user, profile } = await getCurrentUserAndProfile();
+    if (!user || !profile) {
+      return { ok: false, error: "Debes iniciar sesión para editar tu perfil." };
+    }
+
+    const cleanName = input.full_name.trim().slice(0, 120);
+    const cleanPhone = input.phone.trim().slice(0, 40);
+    if (!cleanName) {
+      return { ok: false, error: "Tu nombre no puede estar vacío." };
+    }
+
+    const payload: Record<string, unknown> = {
+      full_name: cleanName,
+      phone: cleanPhone,
+      updated_at: new Date().toISOString(),
+    };
+
+    // Clients can set birth_date if not yet set (protected by DB trigger once saved)
+    if (
+      !profile.birth_date &&
+      input.birth_date &&
+      /^\d{4}-\d{2}-\d{2}$/.test(input.birth_date)
+    ) {
+      payload.birth_date = input.birth_date;
+    }
+
+    const supabase = await createClient();
+    const { data, error } = await supabase
+      .from("profiles")
+      .update(payload)
+      .eq("id", user.id)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        ok: false,
+        error: error?.message || "No se pudo actualizar tu perfil.",
+      };
+    }
+
+    revalidatePath("/reservar");
+    revalidatePath("/admin");
+    return { ok: true, profile: data as import("@/lib/types").Profile };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : "Error actualizando tu perfil.",
+    };
+  }
 }

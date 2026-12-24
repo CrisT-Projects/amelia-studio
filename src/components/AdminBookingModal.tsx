@@ -47,7 +47,7 @@ interface AdminBookingModalProps {
   editingAppointment?: Appointment | null;
   prefilledClient?: Pick<
     ClientDirectoryEntry,
-    "id" | "full_name" | "email"
+    "id" | "full_name" | "email" | "isManual"
   > | null;
   services: Service[];
   blockedDates: BlockedDate[];
@@ -438,7 +438,12 @@ export function AdminBookingModal({
       }
 
       const res = await adminBookOrRescheduleAppointmentAction({
-        clientId: prefilledClient?.id ?? rescheduleFrom?.client_id ?? null,
+        clientId:
+          (prefilledClient && !prefilledClient.isManual
+            ? prefilledClient.id
+            : null) ??
+          rescheduleFrom?.client_id ??
+          null,
         clientName,
         clientEmail,
         mainServices: selectedMainList.map((item) => ({

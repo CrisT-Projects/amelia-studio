@@ -57,6 +57,12 @@ export interface ClientDirectoryEntry {
   totalSpentCompleted: number;
   lastAppointmentDate: string | null;
   hasPushEnabled: boolean;
+  isManual?: boolean;
+  notes?: string;
+  manualStampAdjustment?: number;
+  loyaltyRewardsRedeemed?: number;
+  currentStamps?: number;
+  stampsRequired?: number;
 }
 
 export interface GlobalAgendaStats {
@@ -75,6 +81,8 @@ export interface Profile {
   role: UserRole;
   birth_date?: string | null;
   birthday_code_last_sent_year?: number | null;
+  manual_stamp_adjustment?: number;
+  loyalty_rewards_redeemed?: number;
   created_at: string;
   updated_at: string;
 }
@@ -145,6 +153,10 @@ export interface SiteSettings {
   seasonal_banner_bg?: string | null;
   seasonal_banner_text_color?: string | null;
   theme_studio_config?: import("./theme-studio").ThemeStudioConfig | null;
+  payment_key?: string;
+  payment_key_label?: string;
+  payment_instructions?: string;
+  loyalty_config?: import("./loyalty").LoyaltyConfig | null;
   updated_at: string;
 }
 

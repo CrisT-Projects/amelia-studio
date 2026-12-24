@@ -4,12 +4,16 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
+  Award,
   Ban,
   Cake,
   Calendar,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Edit3,
+  Gift,
   History,
   Loader2,
   LogOut,
@@ -21,6 +25,8 @@ import {
   ShieldCheck,
   Sparkles,
   Tag,
+  User,
+  Wallet,
   X,
   XCircle,
 } from "lucide-react";
@@ -40,6 +46,10 @@ import {
   sortServicesList,
 } from "@/lib/service-sort";
 import { getColombianHoliday } from "@/lib/colombian-holidays";
+import {
+  computeClientLoyaltySummary,
+  resolveLoyaltyConfig,
+} from "@/lib/loyalty";
 import { BrandMark } from "@/components/BrandMark";
 import { StatusBadge } from "@/components/StatusBadge";
 import { AddToCalendarButton } from "@/components/AddToCalendarButton";
@@ -49,6 +59,7 @@ import {
   cancelOwnAppointmentAction,
   createAppointmentAction,
   updateOwnAppointmentAction,
+  updateOwnProfileAction,
   validatePromoCodeAction,
 } from "@/app/reservar/actions";
 import type {
@@ -155,13 +166,56 @@ export function ClientBookingPanel({
   const [editingAppointment, setEditingAppointment] =
     useState<Appointment | null>(null);
 
-  // Birthday popup (shows on every session until the client saves their birth_date)
+  // Client profile editable state
+  const [clientName, setClientName] = useState<string>(profile.full_name || "");
+  const [clientPhone, setClientPhone] = useState<string>(profile.phone || "");
   const [clientBirthDate, setClientBirthDate] = useState<string | null>(
     profile.birth_date ?? null
   );
+  const [profileModalOpen, setProfileModalOpen] = useState<boolean>(false);
+  const [profileFormName, setProfileFormName] = useState<string>(
+    profile.full_name || ""
+  );
+  const [profileFormPhone, setProfileFormPhone] = useState<string>(
+    profile.phone || ""
+  );
+  const [profileFormBirth, setProfileFormBirth] = useState<string>(
+    profile.birth_date || ""
+  );
+  const [savingProfile, setSavingProfile] = useState<boolean>(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [copiedPaymentKey, setCopiedPaymentKey] = useState<boolean>(false);
+
   const [birthdayModalOpen, setBirthdayModalOpen] = useState<boolean>(
     !isAdminUser && !profile.birth_date
   );
+
+  const loyaltySummary = useMemo(() => {
+    const cfg = resolveLoyaltyConfig(settings.loyalty_config);
+    return computeClientLoyaltySummary({
+      appointments,
+      profile: {
+        birth_date: clientBirthDate,
+        manual_stamp_adjustment: profile.manual_stamp_adjustment,
+        loyalty_rewards_redeemed: profile.loyalty_rewards_redeemed,
+      },
+      config: cfg,
+      services,
+      todayISO,
+      currencyCode: settings.currency_code,
+      currencyLocale: settings.currency_locale,
+    });
+  }, [
+    appointments,
+    clientBirthDate,
+    profile.manual_stamp_adjustment,
+    profile.loyalty_rewards_redeemed,
+    settings.loyalty_config,
+    settings.currency_code,
+    settings.currency_locale,
+    services,
+    todayISO,
+  ]);
 
   // Promo / voucher code state
   const [promoCodeInput, setPromoCodeInput] = useState<string>("");
@@ -565,7 +619,71 @@ export function ClientBookingPanel({
     }, 100);
   }
 
-  async function handleApplyPromoCode(codeOverride?: string) {
+  async function handleCopyPaymentKey() {
+    const keyText = (settings.payment_key || "").trim();
+    if (!keyText) return;
+    try {
+      await navigator.clipboard.writeText(keyText);
+      setCopiedPaymentKey(true);
+      setTimeout(() => setCopiedPaymentKey(false), 2500);
+    } catch {
+      try {
+        const input = document.createElement("textarea");
+        input.value = keyText;
+        document.body.appendChild(input);
+        input.select();
+        document.execCommand("copy");
+        document.body.removeChild(input);
+        setCopiedPaymentKey(true);
+        setTimeout(() => setCopiedPaymentKey(false), 2500);
+      } catch {
+        setFeedback({
+          type: "error",
+          message: `No pudimos copiar automáticamente. Llave: ${keyText}`,
+        });
+      }
+    }
+  }
+
+  function openProfileModal() {
+    setProfileFormName(clientName);
+    setProfileFormPhone(clientPhone);
+    setProfileFormBirth(clientBirthDate || "");
+    setProfileError(null);
+    setProfileModalOpen(true);
+  }
+
+  async function handleSaveOwnProfile(e: React.FormEvent) {
+    e.preventDefault();
+    setProfileError(null);
+    setSavingProfile(true);
+    const res = await updateOwnProfileAction({
+      full_name: profileFormName,
+      phone: profileFormPhone,
+      birth_date: !clientBirthDate ? profileFormBirth || null : undefined,
+    });
+    setSavingProfile(false);
+    if (!res.ok) {
+      setProfileError(res.error);
+      return;
+    }
+    setClientName(res.profile.full_name || "");
+    setClientPhone(res.profile.phone || "");
+    if (res.profile.birth_date) {
+      setClientBirthDate(res.profile.birth_date);
+    }
+    setProfileModalOpen(false);
+    setFeedback({
+      type: "success",
+      message: "¡Tu perfil fue actualizado correctamente!",
+    });
+  }
+
+  async function handleApplyPromoCode(
+    codeOverride?: string,
+    overrideSubtotal?: number,
+    overrideServiceIds?: string[]
+  ) {
     const raw = (codeOverride ?? promoCodeInput).trim().toUpperCase();
     if (!raw) {
       setAppliedPromo(null);
@@ -574,7 +692,14 @@ export function ClientBookingPanel({
     }
     setValidatingPromo(true);
     setPromoError(null);
-    const res = await validatePromoCodeAction(raw, subtotalPrice);
+    const ids =
+      overrideServiceIds ?? [
+        ...selectedMainList.map((i) => i.service.id),
+        ...selectedAddonsList.map((i) => i.service.id),
+      ];
+    const effectiveSub =
+      typeof overrideSubtotal === "number" ? overrideSubtotal : subtotalPrice;
+    const res = await validatePromoCodeAction(raw, effectiveSub, ids);
     if (!res.ok) {
       setAppliedPromo(null);
       setPromoError(res.error);
@@ -589,6 +714,89 @@ export function ClientBookingPanel({
       setPromoError(null);
     }
     setValidatingPromo(false);
+  }
+
+  async function handleRedeemStampReward() {
+    const rewardSvc = loyaltySummary.rewardService;
+    let nextSubtotal = subtotalPrice;
+    const nextIds = [
+      ...selectedMainList.map((i) => i.service.id),
+      ...selectedAddonsList.map((i) => i.service.id),
+    ];
+
+    // If reward is a specific free service, auto-add it to the booking if not selected yet!
+    if (rewardSvc && !nextIds.includes(rewardSvc.id)) {
+      if (rewardSvc.category === "main") {
+        setMainQuantities((p) => ({ ...p, [rewardSvc.id]: 1 }));
+      } else {
+        setAddonQuantities((p) => ({ ...p, [rewardSvc.id]: 1 }));
+      }
+      nextSubtotal += Number(rewardSvc.price);
+      nextIds.push(rewardSvc.id);
+    }
+
+    if (nextSubtotal <= 0) {
+      setFeedback({
+        type: "error",
+        message: "Selecciona primero al menos un servicio para aplicar tu premio de sellos.",
+      });
+      return;
+    }
+
+    await handleApplyPromoCode("CLUB-SELLOS", nextSubtotal, nextIds);
+  }
+
+  function renderPaymentKeyCard(compact = false) {
+    const keyText = (settings.payment_key || "").trim();
+    if (!keyText) return null;
+    const labelText = (settings.payment_key_label || "Llave de pago").trim();
+    const noteText = (settings.payment_instructions || "").trim();
+
+    return (
+      <div
+        className={`rounded-2xl border border-accent/35 bg-accent/8 ${
+          compact ? "p-3" : "p-3.5 sm:p-4"
+        } space-y-2`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Wallet className="h-4 w-4 shrink-0 text-accent" />
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-accent truncate">
+                {labelText}
+              </p>
+              <p className="font-mono text-sm font-bold text-fg break-all">
+                {keyText}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleCopyPaymentKey}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+              copiedPaymentKey
+                ? "bg-emerald-600 text-white"
+                : "bg-accent text-accent-fg hover:opacity-90"
+            }`}
+          >
+            {copiedPaymentKey ? (
+              <>
+                <Check className="h-3.5 w-3.5" />
+                ¡Copiada!
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" />
+                Copiar llave
+              </>
+            )}
+          </button>
+        </div>
+        {noteText && (
+          <p className="text-[11px] text-muted-fg leading-snug">{noteText}</p>
+        )}
+      </div>
+    );
   }
 
   function handleStartModifyAppointment(appt: Appointment) {
@@ -963,9 +1171,17 @@ export function ClientBookingPanel({
                 Panel Admin
               </Link>
             )}
+            <button
+              type="button"
+              onClick={openProfileModal}
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-fg hover:border-accent hover:text-accent transition cursor-pointer"
+            >
+              <User className="h-3.5 w-3.5 text-accent" />
+              Mi perfil
+            </button>
             <div className="text-right">
               <p className="text-sm font-medium text-fg leading-tight">
-                {profile.full_name || "Clienta"}
+                {clientName || "Clienta"}
               </p>
               <p className="text-xs text-muted-fg">{profile.email}</p>
             </div>
@@ -1004,12 +1220,23 @@ export function ClientBookingPanel({
               <div className="absolute right-0 top-11 z-40 w-56 overflow-hidden rounded-2xl border border-accent/25 bg-surface p-2 shadow-xl">
                 <div className="border-b border-border/70 px-3 py-2">
                   <p className="text-xs font-semibold text-fg truncate">
-                    {profile.full_name || "Clienta"}
+                    {clientName || "Clienta"}
                   </p>
                   <p className="text-[11px] text-muted-fg truncate">
                     {profile.email}
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    openProfileModal();
+                  }}
+                  className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-fg hover:bg-accent/10 hover:text-accent cursor-pointer"
+                >
+                  <User className="h-3.5 w-3.5 text-accent" />
+                  Editar mi perfil
+                </button>
                 {!clientBirthDate && !isAdminUser && (
                   <button
                     type="button"
@@ -1056,7 +1283,7 @@ export function ClientBookingPanel({
               Panel de Reservas
             </p>
             <h1 className="font-display text-2xl font-semibold text-fg sm:mt-1 sm:text-4xl">
-              Hola, {profile.full_name?.split(" ")[0] || "bienvenida"}
+              Hola, {clientName?.split(" ")[0] || "bienvenida"}
             </h1>
           </div>
 
@@ -1162,8 +1389,162 @@ export function ClientBookingPanel({
 
         {activeTab === "book" ? (
           <div className="mt-6 grid gap-6 lg:mt-8 lg:grid-cols-12 lg:gap-8">
-            {/* Left column: Recent Selections, Multi-Services, Addons, Date & Slots */}
+            {/* Left column: Club AMELIA Loyalty, Recent Selections, Multi-Services, Addons, Date & Slots */}
             <div className="space-y-5 sm:space-y-7 lg:col-span-8">
+              {/* Club AMELIA: Digital Stamps & Tiered Birthday Card */}
+              {(loyaltySummary.config.stampsEnabled ||
+                loyaltySummary.config.birthdayEnabled) && (
+                <section className="rounded-3xl border border-accent/35 bg-surface p-4 sm:p-5 shadow-xs space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
+                        <Award className="h-3.5 w-3.5" />
+                        Club {settings.brand_name} · Fidelidad
+                      </p>
+                      <h2 className="font-display text-lg sm:text-xl font-semibold text-fg">
+                        Tus sellos y beneficios exclusivos
+                      </h2>
+                    </div>
+                    {loyaltySummary.currentBirthdayTier &&
+                      loyaltySummary.config.birthdayEnabled && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent/10 px-3 py-1 text-[11px] font-semibold text-accent">
+                          <Sparkles className="h-3 w-3" />
+                          Nivel {loyaltySummary.currentBirthdayTier.name}
+                        </span>
+                      )}
+                  </div>
+
+                  {/* Digital Stamp Card */}
+                  {loyaltySummary.config.stampsEnabled && (
+                    <div className="rounded-2xl border border-border bg-bg/45 p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-fg">
+                          Tarjeta de Sellos ({loyaltySummary.currentCycleStamps}/
+                          {loyaltySummary.config.stampsRequired})
+                        </span>
+                        <span className="text-[11px] text-accent font-semibold">
+                          Premio: {loyaltySummary.config.rewardTitle}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        {Array.from({
+                          length: Math.min(12, loyaltySummary.config.stampsRequired),
+                        }).map((_, idx) => {
+                          const filled = idx < loyaltySummary.currentCycleStamps;
+                          const isGoal =
+                            idx ===
+                            Math.min(12, loyaltySummary.config.stampsRequired) - 1;
+                          return (
+                            <div
+                              key={idx}
+                              className={`flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full border text-xs font-bold transition ${
+                                filled
+                                  ? "border-accent bg-accent text-accent-fg shadow-2xs"
+                                  : isGoal
+                                  ? "border-dashed border-accent bg-accent/10 text-accent"
+                                  : "border-border bg-surface text-muted-fg"
+                              }`}
+                            >
+                              {filled ? (
+                                <Check className="h-3.5 w-3.5" />
+                              ) : isGoal ? (
+                                <Gift className="h-3.5 w-3.5" />
+                              ) : (
+                                idx + 1
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <p className="text-[11px] text-muted-fg">
+                          {loyaltySummary.hasUnlockedStampReward
+                            ? `¡Completaste tus ${loyaltySummary.config.stampsRequired} sellos! Ya puedes canjear tu premio.`
+                            : `Te ${
+                                loyaltySummary.stampsRemaining === 1
+                                  ? "falta 1 cita completada"
+                                  : `faltan ${loyaltySummary.stampsRemaining} citas completadas`
+                              } en los últimos ${
+                                loyaltySummary.config.stampsWindowDays
+                              } días.`}
+                        </p>
+
+                        {loyaltySummary.hasUnlockedStampReward && (
+                          <button
+                            type="button"
+                            disabled={validatingPromo}
+                            onClick={handleRedeemStampReward}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 cursor-pointer"
+                          >
+                            <Gift className="h-3.5 w-3.5" />
+                            Canjear mi premio
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Tiered Birthday Benefit */}
+                  {loyaltySummary.config.birthdayEnabled && (
+                    <div className="flex flex-col gap-2 rounded-2xl border border-border bg-bg/45 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="space-y-0.5 text-xs">
+                        <p className="font-semibold text-fg flex items-center gap-1.5">
+                          <Cake className="h-3.5 w-3.5 text-accent" />
+                          Beneficio de Cumpleaños (últimos{" "}
+                          {loyaltySummary.config.birthdayWindowMonths} meses:{" "}
+                          {loyaltySummary.completedInBirthdayWindow}{" "}
+                          {loyaltySummary.completedInBirthdayWindow === 1
+                            ? "cita"
+                            : "citas"}
+                          )
+                        </p>
+                        <p className="text-[11px] text-muted-fg">
+                          {loyaltySummary.currentBirthdayTier &&
+                          loyaltySummary.currentBirthdayTier.discountValue > 0
+                            ? `Tu nivel actual (${loyaltySummary.currentBirthdayTier.name}) te da ${
+                                loyaltySummary.currentBirthdayTier
+                                  .discountType === "percentage"
+                                  ? `${loyaltySummary.currentBirthdayTier.discountValue}%`
+                                  : formatCurrency(
+                                      loyaltySummary.currentBirthdayTier
+                                        .discountValue,
+                                      settings.currency_code,
+                                      settings.currency_locale
+                                    )
+                              } de descuento en tu mes de cumpleaños.`
+                            : "Completa más citas para desbloquear tu descuento de cumpleaños."}
+                          {loyaltySummary.nextBirthdayTier &&
+                            ` Te faltan ${loyaltySummary.visitsToNextBirthdayTier} citas para subir a ${loyaltySummary.nextBirthdayTier.name} (${
+                              loyaltySummary.nextBirthdayTier.discountType ===
+                              "percentage"
+                                ? `${loyaltySummary.nextBirthdayTier.discountValue}%`
+                                : formatCurrency(
+                                    loyaltySummary.nextBirthdayTier.discountValue,
+                                    settings.currency_code,
+                                    settings.currency_locale
+                                  )
+                            }).`}
+                        </p>
+                      </div>
+
+                      {loyaltySummary.canRedeemBirthdayTier && (
+                        <button
+                          type="button"
+                          disabled={validatingPromo || subtotalPrice <= 0}
+                          onClick={() => handleApplyPromoCode("CLUB-CUMPLE")}
+                          className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-fg hover:opacity-90 disabled:opacity-45 cursor-pointer"
+                        >
+                          <Cake className="h-3.5 w-3.5" />
+                          Usar mi descuento de cumpleaños
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+
               {/* Recent Requested Services Quick-Repeat Section */}
               {recentSelections.length > 0 && (
                 <section className="rounded-3xl border border-accent/30 bg-surface p-4 sm:p-5 shadow-xs space-y-3">
@@ -1282,7 +1663,7 @@ export function ClientBookingPanel({
                               </span>
                             </div>
                             {service.description && (
-                              <p className="mt-1 hidden sm:block break-words text-xs text-muted-fg line-clamp-2">
+                              <p className="mt-1 break-words text-xs text-muted-fg leading-relaxed">
                                 {service.description}
                               </p>
                             )}
@@ -1366,9 +1747,14 @@ export function ClientBookingPanel({
                           className="flex items-center justify-between gap-3 py-3 first:pt-1 last:pb-0"
                         >
                           <div className="min-w-0 flex-1">
-                            <p className="text-sm font-medium text-fg truncate">
+                            <p className="text-sm font-medium text-fg break-words">
                               {addon.name}
                             </p>
+                            {addon.description && (
+                              <p className="mt-0.5 text-[11px] text-muted-fg leading-snug break-words">
+                                {addon.description}
+                              </p>
+                            )}
                             <p className="text-xs text-muted-fg">
                               +{formatDuration(addon.duration_minutes)} ·{" "}
                               {formatCurrency(
@@ -1625,6 +2011,8 @@ export function ClientBookingPanel({
                       className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2.5 text-xs text-fg placeholder:text-muted-fg/70 focus:border-accent focus:outline-none"
                     />
                   </div>
+
+                  {renderPaymentKeyCard(true)}
                 </div>
               </section>
             </div>
@@ -1670,6 +2058,8 @@ export function ClientBookingPanel({
                   />
                 </div>
 
+                {renderPaymentKeyCard(true)}
+
                 <button
                   type="button"
                   disabled={
@@ -1700,6 +2090,8 @@ export function ClientBookingPanel({
         ) : (
           /* Personal Appointment History */
           <section className="mt-6 space-y-3 sm:mt-8 sm:space-y-4">
+            {renderPaymentKeyCard(false)}
+
             {appointments.length === 0 ? (
               <div className="rounded-3xl border border-border bg-surface p-10 text-center">
                 <Calendar className="mx-auto h-9 w-9 text-muted-fg/60" />
@@ -1946,6 +2338,122 @@ export function ClientBookingPanel({
           }
         }}
       />
+
+      {/* Client Edit Own Profile Modal */}
+      {profileModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4 backdrop-blur-xs"
+          onClick={() => setProfileModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-accent/35 bg-surface p-5 sm:p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
+                  Mi cuenta
+                </p>
+                <h3 className="font-display text-2xl font-semibold text-fg">
+                  Editar mi perfil
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProfileModalOpen(false)}
+                className="rounded-full p-2 text-muted-fg hover:bg-surface-muted cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {profileError && (
+              <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+                {profileError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveOwnProfile} className="space-y-3">
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium text-muted-fg">Nombre completo</span>
+                <input
+                  type="text"
+                  required
+                  value={profileFormName}
+                  onChange={(e) => setProfileFormName(e.target.value)}
+                  className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                />
+              </label>
+
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium text-muted-fg">
+                  Correo electrónico (solo lectura)
+                </span>
+                <input
+                  type="email"
+                  readOnly
+                  value={profile.email}
+                  className="w-full rounded-xl border border-border bg-surface-muted/70 px-3 py-2 text-sm text-muted-fg cursor-not-allowed"
+                />
+              </label>
+
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium text-muted-fg">Teléfono / WhatsApp</span>
+                <input
+                  type="tel"
+                  value={profileFormPhone}
+                  onChange={(e) => setProfileFormPhone(e.target.value)}
+                  placeholder="Ej. 300 123 4567"
+                  className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                />
+              </label>
+
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium text-muted-fg">
+                  Fecha de cumpleaños
+                </span>
+                {clientBirthDate ? (
+                  <div className="rounded-xl border border-border bg-surface-muted/60 px-3 py-2 text-xs text-muted-fg">
+                    <span className="font-semibold text-fg">{clientBirthDate}</span>
+                    <p className="mt-0.5 text-[11px]">
+                      Si necesitas corregir tu fecha de cumpleaños, solicítalo al estudio.
+                    </p>
+                  </div>
+                ) : (
+                  <input
+                    type="date"
+                    value={profileFormBirth}
+                    onChange={(e) => setProfileFormBirth(e.target.value)}
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                )}
+              </label>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setProfileModalOpen(false)}
+                  className="rounded-xl border border-border px-4 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProfile}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  {savingProfile ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  Guardar cambios
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

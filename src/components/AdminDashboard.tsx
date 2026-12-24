@@ -67,6 +67,7 @@ import {
 } from "@/components/AdminBrandingStudio";
 import { AdminModularThemeStudio } from "@/components/AdminModularThemeStudio";
 import { AdminClientsPanel } from "@/components/AdminClientsPanel";
+import { AdminLoyaltyPanel } from "@/components/AdminLoyaltyPanel";
 import { AdminPromotionsPanel } from "@/components/AdminPromotionsPanel";
 import { ShareStudioModal } from "@/components/ShareStudioModal";
 import { ServiceSortControl } from "@/components/ServiceSortControl";
@@ -94,6 +95,7 @@ import {
   runRemindersNowAction,
   updateAppointmentStatusAction,
   updateBlockedDateAction,
+  updatePaymentKeyAction,
   updateScheduleSettingsAction,
   updateServiceSortModeAction,
   updateSiteSettingsAction,
@@ -339,6 +341,19 @@ export function AdminDashboard({
     notificationEmail: initialSettings.notification_email,
   }));
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [promosSubTab, setPromosSubTab] = useState<"promos" | "loyalty">(
+    "promos"
+  );
+  const [paymentKeyLabel, setPaymentKeyLabel] = useState(
+    initialSettings.payment_key_label || "Llave de pago (Bre-B / Nequi)"
+  );
+  const [paymentKeyValue, setPaymentKeyValue] = useState(
+    initialSettings.payment_key || ""
+  );
+  const [paymentInstructions, setPaymentInstructions] = useState(
+    initialSettings.payment_instructions || ""
+  );
+  const [savingPaymentKey, setSavingPaymentKey] = useState(false);
   const [brandingStudioMode, setBrandingStudioMode] = useState<
     "modular" | "classic"
   >(() =>
@@ -3335,23 +3350,65 @@ export function AdminDashboard({
             settings={settings}
             onRefresh={loadClients}
             onBookForClient={openBookForClientModal}
+            onNotify={notify}
           />
         )}
 
-        {/* ==================== TAB 4: PROMOTIONS, VOUCHERS & ANNOUNCEMENTS ==================== */}
+        {/* ==================== TAB 4: PROMOTIONS, VOUCHERS & LOYALTY CLUB ==================== */}
         {activeTab === "promotions" && (
-          <AdminPromotionsPanel
-            promotions={promotions}
-            announcements={announcements}
-            clientStats={promoClientStats}
-            loading={loadingPromos}
-            settings={settings}
-            onPromotionsChange={setPromotions}
-            onAnnouncementCreated={(item) =>
-              setAnnouncements((prev) => [item, ...prev])
-            }
-            onNotify={notify}
-          />
+          <div className="mt-6 space-y-4 sm:mt-8">
+            <div className="inline-flex flex-wrap items-center gap-1.5 rounded-2xl border border-border bg-surface p-1.5">
+              <button
+                type="button"
+                onClick={() => setPromosSubTab("promos")}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+                  promosSubTab === "promos"
+                    ? "bg-primary text-primary-fg shadow-2xs"
+                    : "text-muted-fg hover:bg-surface-muted hover:text-fg"
+                }`}
+              >
+                <Gift className="h-3.5 w-3.5" />
+                Bonos y Avisos
+              </button>
+              <button
+                type="button"
+                onClick={() => setPromosSubTab("loyalty")}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+                  promosSubTab === "loyalty"
+                    ? "bg-primary text-primary-fg shadow-2xs"
+                    : "text-muted-fg hover:bg-surface-muted hover:text-fg"
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Club Fidelidad, Sellos y Cumpleaños
+              </button>
+            </div>
+
+            {promosSubTab === "promos" ? (
+              <AdminPromotionsPanel
+                promotions={promotions}
+                announcements={announcements}
+                clientStats={promoClientStats}
+                loading={loadingPromos}
+                settings={settings}
+                onPromotionsChange={setPromotions}
+                onAnnouncementCreated={(item) =>
+                  setAnnouncements((prev) => [item, ...prev])
+                }
+                onNotify={notify}
+              />
+            ) : (
+              <AdminLoyaltyPanel
+                settings={settings}
+                services={services}
+                onSettingsUpdated={(updated) => {
+                  setSettings(updated);
+                  router.refresh();
+                }}
+                onNotify={notify}
+              />
+            )}
+          </div>
         )}
 
         {/* ==================== TAB 5: VISIT ANALYTICS ==================== */}
@@ -3364,9 +3421,108 @@ export function AdminDashboard({
           />
         )}
 
-        {/* ==================== TAB 6: ADVANCED BRANDING & THEME STUDIO ==================== */}
+        {/* ==================== TAB 6: ADVANCED BRANDING, PAYMENT KEY & THEME STUDIO ==================== */}
         {activeTab === "branding" && (
           <div className="space-y-4">
+            {/* Payment Key Settings Card (visible to clients for 1-click copy) */}
+            <div className="mt-6 rounded-3xl border border-border bg-surface p-4 sm:p-5 shadow-xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-xl font-semibold text-fg">
+                    Llave de Pago para Clientas
+                  </h3>
+                  <p className="text-xs text-muted-fg">
+                    Las clientas verán un botón para copiar tu llave (Bre-B,
+                    Nequi, Daviplata o llave bancaria) al reservar y en sus
+                    citas.
+                  </p>
+                </div>
+                {(paymentKeyLabel.trim() !==
+                  (settings.payment_key_label || "Llave de pago") ||
+                  paymentKeyValue.trim() !== (settings.payment_key || "") ||
+                  paymentInstructions.trim() !==
+                    (settings.payment_instructions || "")) && (
+                  <button
+                    type="button"
+                    disabled={savingPaymentKey}
+                    onClick={async () => {
+                      setSavingPaymentKey(true);
+                      const res = await updatePaymentKeyAction({
+                        payment_key_label: paymentKeyLabel,
+                        payment_key: paymentKeyValue,
+                        payment_instructions: paymentInstructions,
+                      });
+                      setSavingPaymentKey(false);
+                      if (!res.ok) {
+                        notify("error", res.error);
+                        return;
+                      }
+                      setSettings(res.settings);
+                      setPaymentKeyLabel(
+                        res.settings.payment_key_label || "Llave de pago"
+                      );
+                      setPaymentKeyValue(res.settings.payment_key || "");
+                      setPaymentInstructions(
+                        res.settings.payment_instructions || ""
+                      );
+                      notify(
+                        "success",
+                        "¡Llave de pago actualizada para tus clientas!"
+                      );
+                      router.refresh();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingPaymentKey ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    Guardar llave
+                  </button>
+                )}
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-muted-fg">
+                    Etiqueta / Medio de pago
+                  </span>
+                  <input
+                    type="text"
+                    value={paymentKeyLabel}
+                    onChange={(e) => setPaymentKeyLabel(e.target.value)}
+                    placeholder="Ej. Llave Bre-B / Nequi"
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-muted-fg">
+                    Llave para copiar
+                  </span>
+                  <input
+                    type="text"
+                    value={paymentKeyValue}
+                    onChange={(e) => setPaymentKeyValue(e.target.value)}
+                    placeholder="Ej. 3001234567 o @ameliastudio"
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm font-mono text-fg focus:border-accent focus:outline-none"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-muted-fg">
+                    Instrucción breve (opcional)
+                  </span>
+                  <input
+                    type="text"
+                    value={paymentInstructions}
+                    onChange={(e) => setPaymentInstructions(e.target.value)}
+                    placeholder="Ej. Envía comprobante por WhatsApp"
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                </label>
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-surface p-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
