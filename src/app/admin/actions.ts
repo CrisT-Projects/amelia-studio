@@ -22,6 +22,7 @@ import {
 import { formatCurrency } from "@/lib/themes";
 import { formatMainServicesSummary } from "@/lib/service-sort";
 import {
+  invalidateSmtpConfigCache,
   sendAdminBookingCancelledEmail,
   sendBlockedScheduleBroadcastEmail,
   sendClientBookingCancelledEmail,
@@ -29,8 +30,10 @@ import {
   sendClientBookingPendingEmail,
   sendClientBookingUpdatedByAdminEmail,
   sendPromotionalAnnouncementEmail,
+  sendTestNotificationEmail,
   type BroadcastEmailResult,
 } from "@/lib/email";
+import { encryptSmtpPassword } from "@/lib/smtp-crypto";
 import { sendPushToClients, sendPushToUser } from "@/lib/push";
 import {
   dispatchDueReminders,
@@ -3063,6 +3066,272 @@ export async function updatePaymentKeyAction(input: {
         err instanceof Error
           ? err.message
           : "Error actualizando la llave de pago.",
+    };
+  }
+}
+
+export interface SmtpEmailSettingsMeta {
+  source: "database" | "env" | "none";
+  smtpUser: string;
+  smtpHost: string;
+  smtpPort: number;
+  fromName: string;
+  hasPassword: boolean;
+  updatedAt: string | null;
+  envSmtpUser: string;
+  notificationEmail: string;
+}
+
+export async function getSmtpEmailSettingsAction(): Promise<
+  { ok: true; meta: SmtpEmailSettingsMeta } | { ok: false; error: string }
+> {
+  try {
+    const [, settings] = await Promise.all([
+      requireAdmin(),
+      getAdminSiteSettings(),
+    ]);
+    const supabase = await createClient();
+
+    const envUser = process.env.SMTP_USER?.trim() || "";
+    const envHasPass = Boolean(process.env.SMTP_PASS?.trim());
+    const envHost = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
+    const envPort = Number(process.env.SMTP_PORT || 465);
+
+    const { data, error } = await supabase.rpc("get_smtp_config_public_meta");
+    const row = !error ? (Array.isArray(data) ? data[0] : data) : null;
+
+    if (row && typeof row.smtp_user === "string" && row.smtp_user.trim()) {
+      return {
+        ok: true,
+        meta: {
+          source: "database",
+          smtpUser: row.smtp_user.trim(),
+          smtpHost: (row.smtp_host || "smtp.gmail.com").trim(),
+          smtpPort: Number(row.smtp_port || 465),
+          fromName: (row.from_name || settings.brand_name || "AMELIA Studio").trim(),
+          hasPassword: Boolean(row.has_password),
+          updatedAt: row.updated_at ?? null,
+          envSmtpUser: envUser,
+          notificationEmail: settings.notification_email || row.smtp_user.trim(),
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      meta: {
+        source: envUser && envHasPass ? "env" : "none",
+        smtpUser: envUser,
+        smtpHost: envHost,
+        smtpPort: envPort,
+        fromName: settings.brand_name || "AMELIA Studio",
+        hasPassword: envHasPass,
+        updatedAt: null,
+        envSmtpUser: envUser,
+        notificationEmail: settings.notification_email || envUser,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "No se pudo consultar la configuración de correo.",
+    };
+  }
+}
+
+export async function saveSmtpEmailSettingsAction(input: {
+  smtpUser: string;
+  smtpPass?: string;
+  smtpHost?: string;
+  smtpPort?: number;
+  fromName?: string;
+  notificationEmail?: string;
+}): Promise<
+  | { ok: true; meta: SmtpEmailSettingsMeta; settings: SiteSettings }
+  | { ok: false; error: string }
+> {
+  try {
+    const [, currentSettings] = await Promise.all([
+      requireAdmin(),
+      getAdminSiteSettings(),
+    ]);
+    const supabase = await createClient();
+
+    const cleanUser = input.smtpUser.trim().toLowerCase();
+    if (!cleanUser || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanUser)) {
+      return {
+        ok: false,
+        error: "Ingresa un correo electrónico remitente válido.",
+      };
+    }
+
+    const cleanNotificationEmail = (
+      input.notificationEmail?.trim() || cleanUser
+    ).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanNotificationEmail)) {
+      return {
+        ok: false,
+        error: "Ingresa un correo electrónico de alertas válido.",
+      };
+    }
+
+    const cleanHost = (input.smtpHost?.trim() || "smtp.gmail.com").slice(0, 120);
+    const cleanPort = Math.max(
+      1,
+      Math.min(65535, Math.round(Number(input.smtpPort) || 465))
+    );
+    const cleanFromName = (
+      input.fromName?.trim() ||
+      currentSettings.brand_name ||
+      "AMELIA Studio"
+    ).slice(0, 80);
+
+    const rawPass = (input.smtpPass ?? "").replace(/\s+/g, "").trim();
+    const encryptedPass = rawPass ? encryptSmtpPassword(rawPass) : null;
+
+    const { data: rpcData, error: rpcErr } = await supabase.rpc(
+      "upsert_smtp_config",
+      {
+        p_smtp_user: cleanUser,
+        p_smtp_pass_encrypted: encryptedPass,
+        p_smtp_host: cleanHost,
+        p_smtp_port: cleanPort,
+        p_from_name: cleanFromName,
+      }
+    );
+
+    if (rpcErr) {
+      if (rpcErr.message.includes("upsert_smtp_config")) {
+        return {
+          ok: false,
+          error:
+            "Falta ejecutar la migración 0019 en Supabase para habilitar el guardado del correo SMTP.",
+        };
+      }
+      return { ok: false, error: rpcErr.message };
+    }
+
+    // Keep site_settings.notification_email in sync (also updates /privacidad & Reply-To)
+    const { data: updatedSettings, error: settingsErr } = await supabase
+      .from("site_settings")
+      .update({
+        notification_email: cleanNotificationEmail,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", 1)
+      .select("*")
+      .single();
+
+    if (settingsErr || !updatedSettings) {
+      return {
+        ok: false,
+        error:
+          settingsErr?.message ||
+          "Se guardó el remitente SMTP pero no se pudo actualizar el correo de alertas.",
+      };
+    }
+
+    invalidateSmtpConfigCache();
+    revalidatePath("/admin");
+    revalidatePath("/privacidad");
+
+    const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+    return {
+      ok: true,
+      settings: updatedSettings as SiteSettings,
+      meta: {
+        source: "database",
+        smtpUser: row?.smtp_user ?? cleanUser,
+        smtpHost: row?.smtp_host ?? cleanHost,
+        smtpPort: Number(row?.smtp_port ?? cleanPort),
+        fromName: row?.from_name ?? cleanFromName,
+        hasPassword: Boolean(row?.has_password ?? true),
+        updatedAt: row?.updated_at ?? new Date().toISOString(),
+        envSmtpUser: process.env.SMTP_USER?.trim() || "",
+        notificationEmail: cleanNotificationEmail,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error guardando la configuración de correo.",
+    };
+  }
+}
+
+export async function resetSmtpEmailSettingsAction(): Promise<
+  { ok: true } | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+    const { error } = await supabase.rpc("clear_smtp_config");
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    invalidateSmtpConfigCache();
+    revalidatePath("/admin");
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error restableciendo la configuración de correo.",
+    };
+  }
+}
+
+export async function sendTestEmailAction(input: {
+  toEmail: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const [, settings] = await Promise.all([
+      requireAdmin(),
+      getAdminSiteSettings(),
+    ]);
+
+    const cleanTo = input.toEmail.trim().toLowerCase();
+    if (!cleanTo || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo)) {
+      return {
+        ok: false,
+        error: "Ingresa un correo destino válido para la prueba.",
+      };
+    }
+
+    const res = await sendTestNotificationEmail({
+      toEmail: cleanTo,
+      brandName: settings.brand_name,
+      studioReplyTo: settings.notification_email || undefined,
+    });
+
+    if (!res.sent) {
+      const reason = res.reason || "Error desconocido de SMTP";
+      const friendlyHint =
+        reason.includes("535") || reason.toLowerCase().includes("auth")
+          ? " (Verifica que la Verificación en 2 pasos esté activa en Gmail y que pegues la Contraseña de Aplicación de 16 letras, no tu contraseña normal)."
+          : "";
+      return {
+        ok: false,
+        error: `No se pudo enviar el correo de prueba: ${reason}${friendlyHint}`,
+      };
+    }
+
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error enviando el correo de prueba.",
     };
   }
 }

@@ -1,9 +1,127 @@
 import nodemailer from "nodemailer";
 import { Resend } from "resend";
+import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import { formatDateSpanish, formatTime12h } from "./availability";
 import { buildGoogleCalendarUrl } from "./calendar";
+import { decryptSmtpPassword } from "./smtp-crypto";
+import { getDbSchema } from "./supabase/schema";
 import { formatCurrency, formatDuration } from "./themes";
 import type { AppointmentAddon } from "./types";
+
+interface ResolvedSmtpConfig {
+  user: string;
+  pass: string;
+  host: string;
+  port: number;
+  fromName: string;
+  fromHeaderOverride?: string;
+  source: "database" | "env";
+}
+
+let cachedSmtpConfig: {
+  schema: string;
+  value: ResolvedSmtpConfig | null;
+  expiresAt: number;
+} | null = null;
+
+export function invalidateSmtpConfigCache() {
+  cachedSmtpConfig = null;
+}
+
+/**
+ * Resolves active SMTP credentials:
+ * 1. Encrypted panel-configured credentials (`private.smtp_settings` / `private_dev.smtp_settings`)
+ * 2. Fallback to Vercel environment variables (`SMTP_USER`, `SMTP_PASS`, `NOTIFICATION_FROM_EMAIL`)
+ */
+async function resolveSmtpRuntimeConfig(): Promise<ResolvedSmtpConfig | null> {
+  const schema = getDbSchema();
+  if (
+    cachedSmtpConfig &&
+    cachedSmtpConfig.schema === schema &&
+    cachedSmtpConfig.expiresAt > Date.now()
+  ) {
+    return cachedSmtpConfig.value;
+  }
+
+  let resolved: ResolvedSmtpConfig | null = null;
+
+  // 1. Try encrypted DB config (admin self-service)
+  try {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+    if (supabaseUrl && supabaseKey) {
+      const supabase = createSupabaseClient(supabaseUrl, supabaseKey, {
+        db: { schema },
+      });
+      const { data, error } = await supabase.rpc(
+        "get_smtp_config_for_dispatch",
+        {
+          p_secret: process.env.REMINDER_RPC_SECRET ?? null,
+        }
+      );
+
+      const row = Array.isArray(data) ? data[0] : data;
+      if (
+        !error &&
+        row &&
+        typeof row.smtp_user === "string" &&
+        row.smtp_user.trim() &&
+        typeof row.smtp_pass_encrypted === "string" &&
+        row.smtp_pass_encrypted.trim()
+      ) {
+        const decryptedPass = decryptSmtpPassword(row.smtp_pass_encrypted);
+        if (decryptedPass) {
+          resolved = {
+            user: row.smtp_user.trim(),
+            pass: decryptedPass,
+            host: (row.smtp_host || "smtp.gmail.com").trim(),
+            port: Number(row.smtp_port || 465),
+            fromName: (row.from_name || "AMELIA Studio").trim(),
+            source: "database",
+          };
+        }
+      }
+    }
+  } catch {
+    // Gracefully fall back to env vars if migration 0019 is pending or unavailable
+  }
+
+  // 2. Fallback to Vercel Environment Variables
+  if (!resolved) {
+    const smtpUser = process.env.SMTP_USER?.trim();
+    const smtpPass = process.env.SMTP_PASS?.replace(/\s+/g, "").trim();
+    if (smtpUser && smtpPass) {
+      resolved = {
+        user: smtpUser,
+        pass: smtpPass,
+        host: process.env.SMTP_HOST?.trim() || "smtp.gmail.com",
+        port: Number(process.env.SMTP_PORT || 465),
+        fromName: "AMELIA Studio",
+        fromHeaderOverride: process.env.NOTIFICATION_FROM_EMAIL?.trim() || undefined,
+        source: "env",
+      };
+    }
+  }
+
+  cachedSmtpConfig = {
+    schema,
+    value: resolved,
+    expiresAt: Date.now() + 20_000,
+  };
+
+  return resolved;
+}
+
+function buildFromHeader(cfg: ResolvedSmtpConfig, brandName: string): string {
+  if (cfg.source === "database") {
+    const displayName = (cfg.fromName || brandName || "AMELIA Studio").replace(
+      /[<>"]/g,
+      ""
+    );
+    return `${displayName} <${cfg.user}>`;
+  }
+  return cfg.fromHeaderOverride || `${brandName} <${cfg.user}>`;
+}
 
 export interface AppointmentEmailDetails {
   id?: string;
@@ -174,32 +292,27 @@ async function sendEmail(params: {
   subject: string;
   html: string;
 }): Promise<{ sent: boolean; provider?: "smtp" | "resend"; reason?: string }> {
-  // 1. Primary: Gmail / Custom SMTP (works without a custom domain)
-  const smtpUser = process.env.SMTP_USER?.trim();
-  const smtpPass = process.env.SMTP_PASS?.replace(/\s+/g, "").trim();
+  // 1. Primary: Self-service DB SMTP or Env SMTP (works without a custom domain)
+  const smtp = await resolveSmtpRuntimeConfig();
 
-  if (smtpUser && smtpPass) {
+  if (smtp) {
     try {
-      const smtpHost = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
-      const smtpPort = Number(process.env.SMTP_PORT || 465);
       const transporter = nodemailer.createTransport({
-        host: smtpHost,
-        port: smtpPort,
-        secure: smtpPort === 465,
+        host: smtp.host,
+        port: smtp.port,
+        secure: smtp.port === 465,
         auth: {
-          user: smtpUser,
-          pass: smtpPass,
+          user: smtp.user,
+          pass: smtp.pass,
         },
       });
 
-      const fromHeader =
-        process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
-        `${params.brandName} <${smtpUser}>`;
+      const fromHeader = buildFromHeader(smtp, params.brandName);
 
       await transporter.sendMail({
         from: fromHeader,
         to: params.to,
-        replyTo: params.replyTo,
+        replyTo: params.replyTo || smtp.user,
         subject: params.subject,
         html: params.html,
       });
@@ -259,10 +372,16 @@ async function sendEmail(params: {
 export async function sendNewAppointmentNotification(
   payload: NewAppointmentEmailPayload
 ) {
+  const smtp = await resolveSmtpRuntimeConfig();
   const recipient =
     payload.toEmail?.trim() ||
+    smtp?.user ||
     process.env.NOTIFICATION_TO_EMAIL?.trim() ||
-    "yosisgamarra@gmail.com";
+    "";
+
+  if (!recipient) {
+    return { sent: false, reason: "missing_recipient_email" };
+  }
 
   const adminUrl = `${getBaseSiteUrl()}/admin`;
   const subject = `Nueva cita: ${payload.clientName} · ${payload.appointmentDate} (${formatTime12h(
@@ -487,10 +606,16 @@ export async function sendClientBookingCancelledEmail(
 export async function sendAdminBookingCancelledEmail(
   payload: CancellationEmailPayload
 ) {
+  const smtp = await resolveSmtpRuntimeConfig();
   const recipient =
     payload.toEmail?.trim() ||
+    smtp?.user ||
     process.env.NOTIFICATION_TO_EMAIL?.trim() ||
-    "yosisgamarra@gmail.com";
+    "";
+
+  if (!recipient) {
+    return { sent: false, reason: "missing_recipient_email" };
+  }
 
   const adminUrl = `${getBaseSiteUrl()}/admin`;
   const subject = `Cita cancelada: ${payload.clientName} · ${payload.appointmentDate} (${formatTime12h(
@@ -734,21 +859,16 @@ export async function sendBlockedScheduleBroadcastEmail(
   let sent = 0;
   let failed = 0;
 
-  const smtpUser = process.env.SMTP_USER?.trim();
-  const smtpPass = process.env.SMTP_PASS?.replace(/\s+/g, "").trim();
+  const smtp = await resolveSmtpRuntimeConfig();
 
-  if (smtpUser && smtpPass) {
-    const smtpHost = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
-    const smtpPort = Number(process.env.SMTP_PORT || 465);
+  if (smtp) {
     const transporter = nodemailer.createTransport({
-      host: smtpHost,
-      port: smtpPort,
-      secure: smtpPort === 465,
-      auth: { user: smtpUser, pass: smtpPass },
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.port === 465,
+      auth: { user: smtp.user, pass: smtp.pass },
     });
-    const fromHeader =
-      process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
-      `${payload.brandName} <${smtpUser}>`;
+    const fromHeader = buildFromHeader(smtp, payload.brandName);
 
     // Send in small batches of 5 to stay fast and respect Gmail limits
     const batchSize = 5;
@@ -759,7 +879,7 @@ export async function sendBlockedScheduleBroadcastEmail(
           transporter.sendMail({
             from: fromHeader,
             to: recipient.email.trim(),
-            replyTo: payload.studioReplyTo,
+            replyTo: payload.studioReplyTo || smtp.user,
             subject,
             html: buildHtmlForRecipient(recipient.full_name || "Clienta"),
           })
@@ -1130,21 +1250,16 @@ export async function sendPromotionalAnnouncementEmail(
   let sent = 0;
   let failed = 0;
 
-  const smtpUser = process.env.SMTP_USER?.trim();
-  const smtpPass = process.env.SMTP_PASS?.replace(/\s+/g, "").trim();
+  const smtp = await resolveSmtpRuntimeConfig();
 
-  if (smtpUser && smtpPass) {
-    const smtpHost = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
-    const smtpPort = Number(process.env.SMTP_PORT || 465);
+  if (smtp) {
     const transporter = nodemailer.createTransport({
-      host: smtpHost,
-      port: smtpPort,
-      secure: smtpPort === 465,
-      auth: { user: smtpUser, pass: smtpPass },
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.port === 465,
+      auth: { user: smtp.user, pass: smtp.pass },
     });
-    const fromHeader =
-      process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
-      `${payload.brandName} <${smtpUser}>`;
+    const fromHeader = buildFromHeader(smtp, payload.brandName);
 
     const batchSize = 5;
     for (let i = 0; i < uniqueRecipients.length; i += batchSize) {
@@ -1154,7 +1269,7 @@ export async function sendPromotionalAnnouncementEmail(
           transporter.sendMail({
             from: fromHeader,
             to: recipient.email.trim(),
-            replyTo: payload.studioReplyTo,
+            replyTo: payload.studioReplyTo || smtp.user,
             subject,
             html: buildHtml(recipient.full_name || "Clienta"),
           })
@@ -1182,4 +1297,51 @@ export async function sendPromotionalAnnouncementEmail(
   }
 
   return { total: uniqueRecipients.length, sent, failed };
+}
+
+/** Sends a test email from the active SMTP settings so the admin can verify delivery immediately. */
+export async function sendTestNotificationEmail(payload: {
+  toEmail: string;
+  brandName: string;
+  studioReplyTo?: string;
+}) {
+  invalidateSmtpConfigCache();
+  const smtp = await resolveSmtpRuntimeConfig();
+  const senderLabel = smtp?.user || "proveedor configurado";
+  const subject = `✅ Correo de prueba · ${payload.brandName}`;
+
+  const html = `
+    <div style="font-family:'Helvetica Neue',Arial,sans-serif;background:#f6efe7;padding:32px 16px;color:#1b1410;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #decbb6;border-radius:16px;overflow:hidden;">
+        <div style="height:6px;background:linear-gradient(90deg,#1c1410,#a86434);"></div>
+        <div style="background:#1c1410;color:#fcf7f1;padding:24px 28px;">
+          <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">Prueba de Configuración</p>
+          <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.12em;">${escapeHtml(
+            payload.brandName
+          )}</h1>
+        </div>
+        <div style="padding:28px;">
+          <p style="margin:0 0 14px;font-size:15px;line-height:1.6;">
+            ¡Tu buzón de notificaciones quedó configurado correctamente! 🎉
+          </p>
+          <p style="margin:0 0 12px;font-size:14px;color:#4a433d;line-height:1.6;">
+            Este correo fue enviado desde <strong>${escapeHtml(
+              senderLabel
+            )}</strong> usando tu nueva configuración de correo del panel de administración.
+          </p>
+          <p style="margin:0;font-size:13px;color:#6f5b4c;line-height:1.5;">
+            A partir de este momento, las confirmaciones, recordatorios, cambios de cita y avisos promocionales para tus clientas saldrán desde esta cuenta.
+          </p>
+        </div>
+      </div>
+    </div>
+  `;
+
+  return sendEmail({
+    to: payload.toEmail.trim(),
+    replyTo: payload.studioReplyTo,
+    brandName: payload.brandName,
+    subject,
+    html,
+  });
 }
