@@ -3,6 +3,7 @@ import {
   createClient as createSupabaseClient,
   type SupabaseClient,
 } from "@supabase/supabase-js";
+import { getDbSchema } from "@/lib/supabase/schema";
 
 export interface PushPayload {
   title: string;
@@ -45,7 +46,8 @@ function getDispatchSupabase(override?: SupabaseClient): SupabaseClient {
   if (override) return override;
   return createSupabaseClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+    { db: { schema: getDbSchema() } }
   );
 }
 

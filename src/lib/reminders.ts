@@ -9,6 +9,7 @@ import {
 import { sendPushToClients, sendPushToUser } from "@/lib/push";
 import { formatDateSpanish, formatTime12h } from "@/lib/availability";
 import { getServerNotificationEmail } from "@/lib/queries";
+import { getDbSchema } from "@/lib/supabase/schema";
 import { DEFAULT_SITE_SETTINGS, formatCurrency } from "@/lib/themes";
 import type {
   Announcement,
@@ -38,7 +39,8 @@ export async function dispatchDueReminders(params?: {
     params?.authenticatedSupabase ??
     createSupabaseClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+      { db: { schema: getDbSchema() } }
     );
 
   const [settingsRes, studioNotificationEmail] = await Promise.all([
@@ -148,7 +150,8 @@ export async function dispatchDueScheduledAnnouncements(params?: {
     params?.authenticatedSupabase ??
     createSupabaseClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+      { db: { schema: getDbSchema() } }
     );
 
   const secret = params?.secret ?? process.env.REMINDER_RPC_SECRET ?? null;

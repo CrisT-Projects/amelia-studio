@@ -3,6 +3,7 @@ import {
   type SupabaseClient,
 } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
+import { getDbSchema } from "@/lib/supabase/schema";
 import { DEFAULT_SITE_SETTINGS } from "@/lib/themes";
 import type { Profile, SiteSettings } from "@/lib/types";
 
@@ -96,7 +97,8 @@ export async function getServerNotificationEmail(
       supabaseOverride ??
       createSupabaseClient(
         process.env.NEXT_PUBLIC_SUPABASE_URL!,
-        process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!
+        process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+        { db: { schema: getDbSchema() } }
       );
 
     const { data, error } = await supabase.rpc("get_studio_notification_email", {
