@@ -8,6 +8,12 @@ import {
 } from "@/lib/queries";
 import { isSafeLogoUrl } from "@/lib/validation";
 import {
+  loyaltyConfigSchema,
+  resolveLoyaltyConfig,
+  type LoyaltyConfig,
+} from "@/lib/loyalty";
+import { addDaysToISO } from "@/lib/availability";
+import {
   formatDateSpanish,
   formatTime12h,
   minutesToTime,
@@ -1597,10 +1603,10 @@ export async function getVisitAnalyticsAction(): Promise<
 
     const todayKey = toDateKey(now);
 
-    const [visitsRes, apptsRes] = await Promise.all([
+    const [visitsRes, apptsRes, adminProfilesRes] = await Promise.all([
       supabase
         .from("page_visits")
-        .select("path, visitor_id, device_type, referrer, visited_at")
+        .select("path, visitor_id, device_type, referrer, visited_at, user_id")
         .gte("visited_at", since30d)
         .order("visited_at", { ascending: false })
         .limit(5000),
@@ -1609,19 +1615,25 @@ export async function getVisitAnalyticsAction(): Promise<
         .select("status, total_price, created_at")
         .gte("created_at", since30d)
         .limit(2000),
+      supabase.from("profiles").select("id").eq("role", "admin"),
     ]);
 
     if (visitsRes.error) {
       return { ok: false, error: visitsRes.error.message };
     }
 
-    const visits = (visitsRes.data ?? []) as {
+    const adminIds = new Set<string>(
+      ((adminProfilesRes.data ?? []) as { id: string }[]).map((a) => a.id)
+    );
+
+    const visits = ((visitsRes.data ?? []) as {
       path: string;
       visitor_id: string;
       device_type: "mobile" | "tablet" | "desktop";
       referrer: string;
       visited_at: string;
-    }[];
+      user_id: string | null;
+    }[]).filter((v) => !v.user_id || !adminIds.has(v.user_id));
 
     const appts = (apptsRes.data ?? []) as {
       status: AppointmentStatus;
@@ -1775,25 +1787,33 @@ export async function getClientsDirectoryAction(): Promise<
     await requireAdmin();
     const supabase = await createClient();
 
-    const [profilesRes, apptsRes, pushRes] = await Promise.all([
-      supabase
-        .from("profiles")
-        .select("id, email, full_name, phone, birth_date, created_at, role")
-        .eq("role", "client")
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("appointments")
-        .select("client_id, client_email, status, total_price, appointment_date")
-        .order("appointment_date", { ascending: false }),
-      supabase.rpc("get_push_subscriptions_for_dispatch", {
-        p_secret: process.env.REMINDER_RPC_SECRET ?? null,
-        p_target_role: "client",
-      }),
-    ]);
+    const [profilesRes, manualRes, apptsRes, pushRes, settings] =
+      await Promise.all([
+        supabase
+          .from("profiles")
+          .select("*")
+          .eq("role", "client")
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("manual_clients")
+          .select("*")
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("appointments")
+          .select("client_id, client_email, status, total_price, appointment_date")
+          .order("appointment_date", { ascending: false }),
+        supabase.rpc("get_push_subscriptions_for_dispatch", {
+          p_secret: process.env.REMINDER_RPC_SECRET ?? null,
+          p_target_role: "client",
+        }),
+        getAdminSiteSettings(),
+      ]);
 
     if (profilesRes.error) {
       return { ok: false, error: profilesRes.error.message };
     }
+
+    const loyaltyCfg = resolveLoyaltyConfig(settings.loyalty_config);
 
     const pushUserIds = new Set<string>(
       Array.isArray(pushRes.data)
@@ -1810,17 +1830,20 @@ export async function getClientsDirectoryAction(): Promise<
     }[];
 
     const todayISO = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "America/Bogota",
+      timeZone: settings.studio_timezone || "America/Bogota",
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
     }).format(new Date());
+
+    const stampCutoffISO = addDaysToISO(todayISO, -loyaltyCfg.stampsWindowDays);
 
     const statsByKey = new Map<
       string,
       {
         total: number;
         completed: number;
+        completedInWindow: number;
         upcoming: number;
         spent: number;
         lastDate: string | null;
@@ -1828,13 +1851,15 @@ export async function getClientsDirectoryAction(): Promise<
     >();
 
     for (const a of appts) {
-      const keys = new Set<string>([a.client_id]);
+      const keys = new Set<string>();
+      if (a.client_id) keys.add(a.client_id);
       if (a.client_email) keys.add(a.client_email.trim().toLowerCase());
 
       for (const k of keys) {
         const curr = statsByKey.get(k) ?? {
           total: 0,
           completed: 0,
+          completedInWindow: 0,
           upcoming: 0,
           spent: 0,
           lastDate: null,
@@ -1843,6 +1868,9 @@ export async function getClientsDirectoryAction(): Promise<
         if (a.status === "completed") {
           curr.completed += 1;
           curr.spent += Number(a.total_price) || 0;
+          if (a.appointment_date >= stampCutoffISO) {
+            curr.completedInWindow += 1;
+          }
         }
         if (
           (a.status === "pending" || a.status === "confirmed") &&
@@ -1863,19 +1891,33 @@ export async function getClientsDirectoryAction(): Promise<
       full_name: string;
       phone: string;
       birth_date: string | null;
+      manual_stamp_adjustment?: number;
+      loyalty_rewards_redeemed?: number;
       created_at: string;
     }[];
 
+    const registeredEmails = new Set<string>();
     const clients: ClientDirectoryEntry[] = profiles.map((p) => {
+      const lowerEmail = (p.email || "").trim().toLowerCase();
+      if (lowerEmail) registeredEmails.add(lowerEmail);
+
       const st =
         statsByKey.get(p.id) ??
-        statsByKey.get((p.email || "").trim().toLowerCase()) ?? {
+        (lowerEmail ? statsByKey.get(lowerEmail) : undefined) ?? {
           total: 0,
           completed: 0,
+          completedInWindow: 0,
           upcoming: 0,
           spent: 0,
           lastDate: null,
         };
+
+      const adj = Number(p.manual_stamp_adjustment) || 0;
+      const redeemed = Math.max(0, Number(p.loyalty_rewards_redeemed) || 0);
+      const currentStamps = Math.max(
+        0,
+        st.completedInWindow + adj - redeemed * loyaltyCfg.stampsRequired
+      );
 
       return {
         id: p.id,
@@ -1890,9 +1932,65 @@ export async function getClientsDirectoryAction(): Promise<
         totalSpentCompleted: st.spent,
         lastAppointmentDate: st.lastDate,
         hasPushEnabled: pushUserIds.has(p.id),
+        isManual: false,
+        manualStampAdjustment: adj,
+        loyaltyRewardsRedeemed: redeemed,
+        currentStamps,
+        stampsRequired: loyaltyCfg.stampsRequired,
       };
     });
 
+    // Gracefully merge manual_clients (ignored cleanly if migration 0016 hasn't run yet)
+    if (!manualRes.error && Array.isArray(manualRes.data)) {
+      const manualRows = manualRes.data as {
+        id: string;
+        email: string;
+        full_name: string;
+        phone: string;
+        birth_date: string | null;
+        manual_stamp_adjustment?: number;
+        notes?: string;
+        created_at: string;
+      }[];
+
+      for (const m of manualRows) {
+        const lowerEmail = (m.email || "").trim().toLowerCase();
+        if (lowerEmail && registeredEmails.has(lowerEmail)) continue;
+        const st = (lowerEmail ? statsByKey.get(lowerEmail) : undefined) ?? {
+          total: 0,
+          completed: 0,
+          completedInWindow: 0,
+          upcoming: 0,
+          spent: 0,
+          lastDate: null,
+        };
+        const adj = Number(m.manual_stamp_adjustment) || 0;
+        const currentStamps = Math.max(0, st.completedInWindow + adj);
+
+        clients.push({
+          id: m.id,
+          email: m.email || "",
+          full_name: m.full_name || "Sin nombre",
+          phone: m.phone || "",
+          birth_date: m.birth_date ?? null,
+          created_at: m.created_at,
+          totalAppointments: st.total,
+          completedAppointments: st.completed,
+          upcomingAppointments: st.upcoming,
+          totalSpentCompleted: st.spent,
+          lastAppointmentDate: st.lastDate,
+          hasPushEnabled: false,
+          isManual: true,
+          notes: m.notes || "",
+          manualStampAdjustment: adj,
+          loyaltyRewardsRedeemed: 0,
+          currentStamps,
+          stampsRequired: loyaltyCfg.stampsRequired,
+        });
+      }
+    }
+
+    clients.sort((a, b) => b.created_at.localeCompare(a.created_at));
     return { ok: true, clients };
   } catch (err) {
     return {
@@ -2105,7 +2203,7 @@ export async function getPromotionsAndAnnouncementsAction(): Promise<
         .from("announcements")
         .select("*")
         .order("created_at", { ascending: false })
-        .limit(20),
+        .limit(40),
       supabase
         .from("profiles")
         .select("email, birth_date")
@@ -2257,11 +2355,13 @@ export async function sendAnnouncementAction(input: {
   promoId?: string | null;
   targetAudience: "all_clients" | "birthday_month";
   announcementKind?: "promo" | "legal";
+  scheduledFor?: string | null;
 }): Promise<
   | {
       ok: true;
       announcement: Announcement;
       stats: BroadcastEmailResult;
+      scheduled?: boolean;
     }
   | { ok: false; error: string }
 > {
@@ -2278,6 +2378,67 @@ export async function sendAnnouncementAction(input: {
       return {
         ok: false,
         error: "Escribe un título y un mensaje para enviar el aviso.",
+      };
+    }
+
+    const isLegalNotice = input.announcementKind === "legal";
+    const announcementKind: "promo" | "legal" = isLegalNotice
+      ? "legal"
+      : "promo";
+
+    // Optional scheduled future dispatch
+    if (input.scheduledFor && input.scheduledFor.trim()) {
+      const scheduledDate = new Date(input.scheduledFor);
+      if (Number.isNaN(scheduledDate.getTime())) {
+        return {
+          ok: false,
+          error: "La fecha u hora programada no es válida.",
+        };
+      }
+      if (scheduledDate.getTime() <= Date.now() + 60_000) {
+        return {
+          ok: false,
+          error:
+            "Elige una fecha y hora futura (al menos 2 minutos desde ahora) para programar el envío.",
+        };
+      }
+
+      const { data: scheduledRow, error: schedErr } = await supabase
+        .from("announcements")
+        .insert({
+          title: cleanTitle,
+          message: cleanMessage,
+          promo_id: !isLegalNotice && input.promoId ? input.promoId : null,
+          target_audience: input.targetAudience,
+          sent_count: 0,
+          status: "scheduled",
+          scheduled_for: scheduledDate.toISOString(),
+          announcement_kind: announcementKind,
+          created_by: profile.id,
+        })
+        .select("*")
+        .single();
+
+      if (schedErr || !scheduledRow) {
+        if (schedErr?.message?.includes("scheduled_for")) {
+          return {
+            ok: false,
+            error:
+              "Falta ejecutar la migración 0017 en Supabase para habilitar avisos programados.",
+          };
+        }
+        return {
+          ok: false,
+          error: schedErr?.message || "No se pudo programar el aviso.",
+        };
+      }
+
+      revalidatePath("/admin");
+      return {
+        ok: true,
+        announcement: scheduledRow as Announcement,
+        stats: { total: 0, sent: 0, failed: 0 },
+        scheduled: true,
       };
     }
 
@@ -2341,8 +2502,6 @@ export async function sendAnnouncementAction(input: {
         }
       : null;
 
-    const isLegalNotice = input.announcementKind === "legal";
-
     const [stats] = await Promise.all([
       sendPromotionalAnnouncementEmail({
         brandName: settings.brand_name,
@@ -2380,7 +2539,11 @@ export async function sendAnnouncementAction(input: {
       ),
     ]);
 
-    const { data: savedAnnouncement, error: logErr } = await supabase
+    const nowIso = new Date().toISOString();
+    let savedAnnouncement: Announcement | null = null;
+    let logErr: { message: string } | null = null;
+
+    const primaryInsert = await supabase
       .from("announcements")
       .insert({
         title: cleanTitle,
@@ -2388,23 +2551,53 @@ export async function sendAnnouncementAction(input: {
         promo_id: attachedPromo?.id ?? null,
         target_audience: input.targetAudience,
         sent_count: stats.sent,
+        status: "sent",
+        sent_at: nowIso,
+        announcement_kind: announcementKind,
         created_by: profile.id,
       })
       .select("*")
       .single();
 
+    if (
+      primaryInsert.error &&
+      primaryInsert.error.message.includes("announcement_kind")
+    ) {
+      // Fallback if migration 0017 is pending
+      const fallbackInsert = await supabase
+        .from("announcements")
+        .insert({
+          title: cleanTitle,
+          message: cleanMessage,
+          promo_id: attachedPromo?.id ?? null,
+          target_audience: input.targetAudience,
+          sent_count: stats.sent,
+          created_by: profile.id,
+        })
+        .select("*")
+        .single();
+      savedAnnouncement = (fallbackInsert.data as Announcement) ?? null;
+      logErr = fallbackInsert.error;
+    } else {
+      savedAnnouncement = (primaryInsert.data as Announcement) ?? null;
+      logErr = primaryInsert.error;
+    }
+
     if (logErr || !savedAnnouncement) {
       return {
         ok: false,
-        error: logErr?.message || "Se envió el aviso pero no se pudo guardar en el historial.",
+        error:
+          logErr?.message ||
+          "Se envió el aviso pero no se pudo guardar en el historial.",
       };
     }
 
     revalidatePath("/admin");
     return {
       ok: true,
-      announcement: savedAnnouncement as Announcement,
+      announcement: savedAnnouncement,
       stats,
+      scheduled: false,
     };
   } catch (err) {
     return {
@@ -2413,6 +2606,463 @@ export async function sendAnnouncementAction(input: {
         err instanceof Error
           ? err.message
           : "Error enviando el aviso de promoción.",
+    };
+  }
+}
+
+export async function cancelScheduledAnnouncementAction(
+  id: string
+): Promise<
+  { ok: true; announcement: Announcement } | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const { data, error } = await supabase
+      .from("announcements")
+      .update({ status: "cancelled" })
+      .eq("id", id)
+      .eq("status", "scheduled")
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        ok: false,
+        error:
+          error?.message ||
+          "No se pudo cancelar el aviso programado (tal vez ya fue enviado).",
+      };
+    }
+
+    revalidatePath("/admin");
+    return { ok: true, announcement: data as Announcement };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error cancelando aviso programado.",
+    };
+  }
+}
+
+export async function sendScheduledAnnouncementNowAction(
+  id: string
+): Promise<
+  | { ok: true; announcement: Announcement; stats: BroadcastEmailResult }
+  | { ok: false; error: string }
+> {
+  try {
+    const [, settings] = await Promise.all([
+      requireAdmin(),
+      getAdminSiteSettings(),
+    ]);
+    const supabase = await createClient();
+
+    // Claim row atomically so it can't be sent twice
+    const { data: claimed, error: claimErr } = await supabase
+      .from("announcements")
+      .update({ status: "sent", sent_at: new Date().toISOString() })
+      .eq("id", id)
+      .eq("status", "scheduled")
+      .select("*")
+      .single();
+
+    if (claimErr || !claimed) {
+      return {
+        ok: false,
+        error:
+          claimErr?.message ||
+          "Este aviso ya fue enviado o cancelado anteriormente.",
+      };
+    }
+
+    const ann = claimed as Announcement;
+
+    const { data: clientsData, error: clientsErr } = await supabase
+      .from("profiles")
+      .select("email, full_name, birth_date")
+      .eq("role", "client")
+      .neq("email", "");
+
+    if (clientsErr) return { ok: false, error: clientsErr.message };
+
+    const allClients = (clientsData ?? []) as {
+      email: string;
+      full_name: string;
+      birth_date: string | null;
+    }[];
+
+    const currentMonth = new Date().getMonth() + 1;
+    const targetRecipients =
+      ann.target_audience === "birthday_month"
+        ? allClients.filter(
+            (c) =>
+              c.birth_date &&
+              Number(c.birth_date.split("-")[1]) === currentMonth
+          )
+        : allClients;
+
+    let attachedPromo: Promotion | null = null;
+    if (ann.promo_id && ann.announcement_kind !== "legal") {
+      const { data: promoData } = await supabase
+        .from("promotions")
+        .select("*")
+        .eq("id", ann.promo_id)
+        .maybeSingle();
+      if (promoData) attachedPromo = promoData as Promotion;
+    }
+
+    const promoEmailPayload = attachedPromo
+      ? {
+          code: attachedPromo.code,
+          title: attachedPromo.title,
+          discountLabel:
+            attachedPromo.discount_type === "percentage"
+              ? `${Number(attachedPromo.discount_value)}% de descuento`
+              : `${formatCurrency(
+                  Number(attachedPromo.discount_value),
+                  settings.currency_code,
+                  settings.currency_locale
+                )} de descuento`,
+          validUntil: attachedPromo.valid_until,
+        }
+      : null;
+
+    const isLegalNotice = ann.announcement_kind === "legal";
+
+    const [stats] = await Promise.all([
+      sendPromotionalAnnouncementEmail({
+        brandName: settings.brand_name,
+        studioReplyTo: settings.notification_email,
+        title: ann.title,
+        message: ann.message,
+        badgeLabel: isLegalNotice
+          ? "Aviso Importante · Privacidad"
+          : "Promoción Especial",
+        ctaLabel: isLegalNotice
+          ? "Leer Política de Privacidad"
+          : "Agendar mi cita ahora",
+        ctaPath: isLegalNotice ? "/privacidad" : "/reservar",
+        promo: isLegalNotice ? null : promoEmailPayload,
+        recipients: targetRecipients.map((r) => ({
+          email: r.email,
+          full_name: r.full_name || "Clienta",
+        })),
+      }),
+      sendPushToClients(
+        {
+          title: ann.title,
+          body:
+            !isLegalNotice && promoEmailPayload
+              ? `${ann.message} · Código: ${promoEmailPayload.code} (${promoEmailPayload.discountLabel})`
+              : ann.message,
+          url: isLegalNotice ? "/privacidad" : "/reservar?tab=history",
+          tag: `announcement-${ann.id}`,
+        },
+        {
+          birthdayMonth:
+            ann.target_audience === "birthday_month" ? currentMonth : null,
+          supabase,
+        }
+      ),
+    ]);
+
+    const { data: finalRow } = await supabase
+      .from("announcements")
+      .update({ sent_count: stats.sent })
+      .eq("id", ann.id)
+      .select("*")
+      .single();
+
+    revalidatePath("/admin");
+    return {
+      ok: true,
+      announcement: (finalRow as Announcement) ?? {
+        ...ann,
+        sent_count: stats.sent,
+      },
+      stats,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error enviando el aviso programado.",
+    };
+  }
+}
+export async function adminCreateClientAction(input: {
+  full_name: string;
+  email: string;
+  phone: string;
+  birth_date: string | null;
+  notes?: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const cleanName = input.full_name.trim().slice(0, 120);
+    const cleanEmail = input.email.trim().toLowerCase().slice(0, 160);
+    const cleanPhone = input.phone.trim().slice(0, 40);
+    const cleanBirth =
+      input.birth_date && /^\d{4}-\d{2}-\d{2}$/.test(input.birth_date)
+        ? input.birth_date
+        : null;
+    const cleanNotes = (input.notes ?? "").trim().slice(0, 300);
+
+    if (!cleanName) {
+      return { ok: false, error: "Ingresa el nombre completo de la clienta." };
+    }
+
+    if (cleanEmail) {
+      const [existingProf, existingManual] = await Promise.all([
+        supabase
+          .from("profiles")
+          .select("id")
+          .ilike("email", cleanEmail)
+          .maybeSingle(),
+        supabase
+          .from("manual_clients")
+          .select("id")
+          .ilike("email", cleanEmail)
+          .maybeSingle(),
+      ]);
+
+      if (existingProf.data?.id || existingManual.data?.id) {
+        return {
+          ok: false,
+          error: "Ya existe una clienta registrada con ese correo electrónico.",
+        };
+      }
+    }
+
+    const { error } = await supabase.from("manual_clients").insert({
+      full_name: cleanName,
+      email: cleanEmail,
+      phone: cleanPhone,
+      birth_date: cleanBirth,
+      notes: cleanNotes,
+    });
+
+    if (error) {
+      if (error.message.includes("manual_clients")) {
+        return {
+          ok: false,
+          error:
+            "Falta ejecutar la migración 0016 en Supabase para añadir clientas manualmente.",
+        };
+      }
+      return { ok: false, error: error.message };
+    }
+
+    revalidatePath("/admin");
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : "Error creando la clienta.",
+    };
+  }
+}
+
+export async function adminUpdateClientProfileAction(input: {
+  id: string;
+  isManual?: boolean;
+  full_name: string;
+  email?: string;
+  phone: string;
+  birth_date: string | null;
+  manual_stamp_adjustment?: number;
+  notes?: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const cleanName = input.full_name.trim().slice(0, 120);
+    const cleanPhone = input.phone.trim().slice(0, 40);
+    const cleanBirth =
+      input.birth_date && /^\d{4}-\d{2}-\d{2}$/.test(input.birth_date)
+        ? input.birth_date
+        : null;
+    const stampAdj = Math.max(
+      -50,
+      Math.min(100, Math.round(Number(input.manual_stamp_adjustment) || 0))
+    );
+
+    if (!cleanName) {
+      return { ok: false, error: "El nombre de la clienta es obligatorio." };
+    }
+
+    if (input.isManual) {
+      const cleanEmail = (input.email ?? "").trim().toLowerCase().slice(0, 160);
+      const { error } = await supabase
+        .from("manual_clients")
+        .update({
+          full_name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          birth_date: cleanBirth,
+          manual_stamp_adjustment: stampAdj,
+          notes: (input.notes ?? "").trim().slice(0, 300),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", input.id);
+
+      if (error) return { ok: false, error: error.message };
+    } else {
+      const { error } = await supabase
+        .from("profiles")
+        .update({
+          full_name: cleanName,
+          phone: cleanPhone,
+          birth_date: cleanBirth,
+          manual_stamp_adjustment: stampAdj,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", input.id);
+
+      if (error) {
+        if (error.message.includes("manual_stamp_adjustment")) {
+          const fallback = await supabase
+            .from("profiles")
+            .update({
+              full_name: cleanName,
+              phone: cleanPhone,
+              birth_date: cleanBirth,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", input.id);
+          if (fallback.error) return { ok: false, error: fallback.error.message };
+        } else {
+          return { ok: false, error: error.message };
+        }
+      }
+    }
+
+    revalidatePath("/admin");
+    revalidatePath("/reservar");
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error actualizando el perfil de la clienta.",
+    };
+  }
+}
+
+export async function updateLoyaltyConfigAction(
+  config: LoyaltyConfig
+): Promise<{ ok: true; settings: SiteSettings } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const parsed = loyaltyConfigSchema.safeParse(config);
+    if (!parsed.success) {
+      return {
+        ok: false,
+        error:
+          parsed.error.issues[0]?.message ||
+          "Verifica los valores de niveles y sellos antes de guardar.",
+      };
+    }
+
+    const normalized = resolveLoyaltyConfig(parsed.data);
+    const supabase = await createClient();
+    const { data, error } = await supabase
+      .from("site_settings")
+      .update({
+        loyalty_config: normalized,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", 1)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      if (error?.message?.includes("loyalty_config")) {
+        return {
+          ok: false,
+          error:
+            "Falta ejecutar la migración 0016 en Supabase para guardar la configuración del Club de Fidelidad.",
+        };
+      }
+      return {
+        ok: false,
+        error: error?.message || "No se pudo guardar el programa de fidelidad.",
+      };
+    }
+
+    revalidatePath("/admin");
+    revalidatePath("/reservar");
+    return { ok: true, settings: data as SiteSettings };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error guardando configuración de fidelidad.",
+    };
+  }
+}
+
+export async function updatePaymentKeyAction(input: {
+  payment_key_label: string;
+  payment_key: string;
+  payment_instructions: string;
+}): Promise<{ ok: true; settings: SiteSettings } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const { data, error } = await supabase
+      .from("site_settings")
+      .update({
+        payment_key_label:
+          input.payment_key_label.trim().slice(0, 60) || "Llave de pago",
+        payment_key: input.payment_key.trim().slice(0, 120),
+        payment_instructions: input.payment_instructions.trim().slice(0, 260),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", 1)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      if (error?.message?.includes("payment_key")) {
+        return {
+          ok: false,
+          error:
+            "Falta ejecutar la migración 0016 en Supabase para guardar la llave de pago.",
+        };
+      }
+      return {
+        ok: false,
+        error: error?.message || "No se pudo guardar la llave de pago.",
+      };
+    }
+
+    revalidatePath("/admin");
+    revalidatePath("/reservar");
+    return { ok: true, settings: data as SiteSettings };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error actualizando la llave de pago.",
     };
   }
 }

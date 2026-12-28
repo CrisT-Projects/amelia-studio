@@ -42,13 +42,25 @@ export function VisitTracker() {
   const lastTrackedRef = useRef<string>("");
 
   useEffect(() => {
-    if (
-      !pathname ||
-      pathname.startsWith("/admin") ||
-      pathname.startsWith("/auth")
-    ) {
+    if (!pathname) return;
+
+    // Mark admin browser so admin visits to /, /login, or /reservar are never counted
+    if (pathname.startsWith("/admin")) {
+      try {
+        window.localStorage.setItem("amelia_exclude_analytics", "1");
+      } catch {}
       return;
     }
+
+    if (pathname.startsWith("/auth")) {
+      return;
+    }
+
+    try {
+      if (window.localStorage.getItem("amelia_exclude_analytics") === "1") {
+        return;
+      }
+    } catch {}
 
     // Dedupe same-session immediate double fires in StrictMode
     const key = `${pathname}:${Math.floor(Date.now() / 4000)}`;

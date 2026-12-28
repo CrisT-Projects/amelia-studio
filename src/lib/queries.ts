@@ -127,9 +127,7 @@ export async function getCurrentUserAndProfile(): Promise<{
 
   const { data: existingProfile } = await supabase
     .from("profiles")
-    .select(
-      "id, email, full_name, phone, role, birth_date, birthday_code_last_sent_year, created_at, updated_at"
-    )
+    .select("*")
     .eq("id", user.id)
     .maybeSingle();
 
@@ -152,9 +150,7 @@ export async function getCurrentUserAndProfile(): Promise<{
       full_name: fallbackName,
       role: "client",
     })
-    .select(
-      "id, email, full_name, phone, role, birth_date, birthday_code_last_sent_year, created_at, updated_at"
-    )
+    .select("*")
     .maybeSingle();
 
   return {
