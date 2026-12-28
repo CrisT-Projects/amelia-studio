@@ -68,6 +68,7 @@ import {
 } from "@/components/AdminBrandingStudio";
 import { AdminModularThemeStudio } from "@/components/AdminModularThemeStudio";
 import { AdminClientsPanel } from "@/components/AdminClientsPanel";
+import { AdminEmailSettingsCard } from "@/components/AdminEmailSettingsCard";
 import { AdminLoyaltyPanel } from "@/components/AdminLoyaltyPanel";
 import { AdminPromotionsPanel } from "@/components/AdminPromotionsPanel";
 import {
@@ -371,6 +372,7 @@ export function AdminDashboard({
     null
   );
   const [openPaymentKeyCard, setOpenPaymentKeyCard] = useState(false);
+  const [openEmailSettingsCard, setOpenEmailSettingsCard] = useState(false);
   const [brandingExpandAll, setBrandingExpandAll] = useState<{
     version: number;
     open: boolean;
@@ -379,6 +381,7 @@ export function AdminDashboard({
   function handleToggleAllBrandingSections() {
     const nextOpen = !brandingExpandAll.open;
     setOpenPaymentKeyCard(nextOpen);
+    setOpenEmailSettingsCard(nextOpen);
     setBrandingExpandAll((prev) => ({
       version: prev.version + 1,
       open: nextOpen,
@@ -3590,6 +3593,22 @@ export function AdminDashboard({
                 </label>
               </div>
             </CollapsibleSection>
+
+            {/* Self-Service SMTP & Notification Email Module (with built-in Gmail manual + test button) */}
+            <AdminEmailSettingsCard
+              settings={settings}
+              open={openEmailSettingsCard}
+              onToggle={() => setOpenEmailSettingsCard((v) => !v)}
+              onSettingsUpdated={(updated) => {
+                setSettings(updated);
+                setBrandingDraft((prev) => ({
+                  ...prev,
+                  notificationEmail: updated.notification_email,
+                }));
+                router.refresh();
+              }}
+              onNotify={notify}
+            />
 
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-surface p-2">
               <div className="flex flex-wrap items-center gap-1.5">
