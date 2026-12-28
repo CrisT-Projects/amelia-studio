@@ -30,7 +30,7 @@ export interface LoyaltyConfig {
 }
 
 export const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
-  birthdayEnabled: true,
+  birthdayEnabled: false,
   birthdayWindowMonths: 6,
   birthdayTiers: [
     {
@@ -59,7 +59,7 @@ export const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
     },
   ],
 
-  stampsEnabled: true,
+  stampsEnabled: false,
   stampsRequired: 6,
   stampsWindowDays: 180,
   rewardType: "free_service",

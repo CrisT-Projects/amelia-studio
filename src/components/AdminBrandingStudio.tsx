@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   AlertTriangle,
   Calendar,
@@ -41,6 +41,7 @@ import {
   pickReadableTextColor,
 } from "@/lib/color-utils";
 import { isSeasonalScheduleActive } from "@/components/SeasonalOverlay";
+import { CollapsibleSection } from "@/components/CollapsibleSection";
 import type {
   BorderRadiusStyle,
   CustomThemePreset,
@@ -90,6 +91,7 @@ interface AdminBrandingStudioProps {
   onNotify: (type: "success" | "error", message: string) => void;
   sampleServices: Service[];
   settings: SiteSettings;
+  expandAllSignal?: { version: number; open: boolean };
 }
 
 const PREVIEW_PARTICLES = [
@@ -121,10 +123,27 @@ export function AdminBrandingStudio({
   onNotify,
   sampleServices,
   settings,
+  expandAllSignal,
 }: AdminBrandingStudioProps) {
   const [themeNameInput, setThemeNameInput] = useState("");
   const [editingThemeId, setEditingThemeId] = useState<string | null>(null);
   const [extractingLogo, setExtractingLogo] = useState(false);
+
+  // Collapsible sections for clean view
+  const [openIdentity, setOpenIdentity] = useState(false);
+  const [openColors, setOpenColors] = useState(false);
+  const [openTypography, setOpenTypography] = useState(false);
+  const [openSeasonal, setOpenSeasonal] = useState(false);
+  const [openLivePreview, setOpenLivePreview] = useState(false);
+
+  useEffect(() => {
+    if (!expandAllSignal || expandAllSignal.version === 0) return;
+    setOpenIdentity(expandAllSignal.open);
+    setOpenColors(expandAllSignal.open);
+    setOpenTypography(expandAllSignal.open);
+    setOpenSeasonal(expandAllSignal.open);
+    setOpenLivePreview(expandAllSignal.open);
+  }, [expandAllSignal]);
 
   // Interactive Live Preview controls
   const [previewViewport, setPreviewViewport] = useState<"mobile" | "desktop">(
@@ -845,21 +864,19 @@ export function AdminBrandingStudio({
   }
 
   return (
-    <form onSubmit={onSubmit} className="mt-6 space-y-6 sm:mt-8">
-      <div className="grid gap-6 xl:grid-cols-12 items-start">
+    <form onSubmit={onSubmit} className="space-y-4 min-w-0 max-w-full">
+      <div className="grid gap-4 xl:grid-cols-12 items-start min-w-0">
         {/* ==================== LEFT COLUMN: ALL STUDIO CONTROLS ==================== */}
-        <div className="space-y-6 xl:col-span-7 min-w-0">
+        <div className="space-y-4 xl:col-span-7 min-w-0">
           {/* 1. Identity & Logo */}
-          <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-5">
-            <div>
-              <h2 className="font-display text-2xl font-semibold text-fg">
-                Identidad y Logo
-              </h2>
-              <p className="mt-1 text-xs text-muted-fg">
-                Personaliza el nombre, subtítulo, moneda y logo oficial de tu
-                estudio.
-              </p>
-            </div>
+          <CollapsibleSection
+            title="Identidad, Logo, Moneda y Correo"
+            subtitle={`${draft.brandName || "AMELIA"} · ${draft.currencyCode} · ${draft.notificationEmail}`}
+            icon={<Upload className="h-4 w-4" />}
+            open={openIdentity}
+            onToggle={() => setOpenIdentity((v) => !v)}
+            bodyClassName="space-y-5"
+          >
 
             <div className="flex flex-wrap items-center gap-4">
               <div className="h-20 w-20 overflow-hidden rounded-2xl border border-border bg-surface-muted shadow-xs shrink-0">
@@ -983,25 +1000,17 @@ export function AdminBrandingStudio({
                 />
               </div>
             </div>
-          </div>
+          </CollapsibleSection>
 
           {/* 2. Advanced 5-Color System + Saved Custom Themes */}
-          <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-accent">
-                  <Palette className="h-3.5 w-3.5" />
-                  Sistema de Color Avanzado
-                </div>
-                <h2 className="mt-1 font-display text-2xl font-semibold text-fg">
-                  Paletas y Colores Personalizados
-                </h2>
-                <p className="mt-1 text-xs text-muted-fg">
-                  Elige una paleta base o ajusta los 5 colores de tu interfaz
-                  con verificación de contraste WCAG en vivo.
-                </p>
-              </div>
-            </div>
+          <CollapsibleSection
+            title="Paletas y Colores Personalizados"
+            subtitle="Elige una paleta base o ajusta los 5 colores con verificación WCAG."
+            icon={<Palette className="h-4 w-4" />}
+            open={openColors}
+            onToggle={() => setOpenColors((v) => !v)}
+            bodyClassName="space-y-5"
+          >
 
             {/* Base Theme Presets */}
             <div className="grid gap-2 sm:grid-cols-2">
@@ -1307,19 +1316,17 @@ export function AdminBrandingStudio({
                 </div>
               )}
             </div>
-          </div>
+          </CollapsibleSection>
 
           {/* 3. Typography & UI Interface Shape */}
-          <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-5">
-            <div>
-              <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-accent">
-                <Type className="h-3.5 w-3.5" />
-                Tipografía y Estilo de Interfaz
-              </div>
-              <h2 className="mt-1 font-display text-2xl font-semibold text-fg">
-                Fuentes y Forma de Componentes
-              </h2>
-            </div>
+          <CollapsibleSection
+            title="Tipografía y Forma de Componentes"
+            subtitle={`${FONT_PAIRINGS[draft.fontPairing]?.name ?? "Editorial"} · ${BORDER_RADIUS_STYLES[draft.borderRadius]?.name ?? "Suave"}`}
+            icon={<Type className="h-4 w-4" />}
+            open={openTypography}
+            onToggle={() => setOpenTypography((v) => !v)}
+            bodyClassName="space-y-5"
+          >
 
             {/* Font Pairings */}
             <div className="space-y-2">
@@ -1409,37 +1416,21 @@ export function AdminBrandingStudio({
                 })}
               </div>
             </div>
-          </div>
+          </CollapsibleSection>
 
           {/* 4. Enhanced Seasonal Theme Studio */}
-          <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-accent">
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Ambientación por Temporada
-                </div>
-                <h2 className="mt-1 font-display text-2xl font-semibold text-fg">
-                  Tema de Temporada (Vista Clienta)
-                </h2>
-                <p className="mt-1 text-xs text-muted-fg">
-                  Activa efectos, programa fechas automáticas y personaliza la
-                  cinta de anuncios para tus clientas.
-                </p>
-              </div>
-              {draft.seasonalTheme !== "none" && seasonScheduleLabel && (
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${
-                    seasonScheduledNow
-                      ? "border-emerald-500/40 bg-emerald-600/12 text-emerald-800"
-                      : "border-amber-400 bg-amber-50 text-amber-900"
-                  }`}
-                >
-                  <Calendar className="h-3 w-3" />
-                  {seasonScheduleLabel}
-                </span>
-              )}
-            </div>
+          <CollapsibleSection
+            title="Tema de Temporada (Vista Clienta)"
+            subtitle={
+              draft.seasonalTheme === "none"
+                ? "Sin ambientación activa"
+                : `${seasonMeta.emoji ? `${seasonMeta.emoji} ` : ""}${seasonMeta.name}${seasonScheduleLabel ? ` · ${seasonScheduleLabel}` : ""}`
+            }
+            icon={<Sparkles className="h-4 w-4" />}
+            open={openSeasonal}
+            onToggle={() => setOpenSeasonal((v) => !v)}
+            bodyClassName="space-y-5"
+          >
 
             {/* Season Selector Grid */}
             <div className="grid gap-2.5 sm:grid-cols-2">
@@ -1677,51 +1668,47 @@ export function AdminBrandingStudio({
                 </div>
               </div>
             )}
-          </div>
+          </CollapsibleSection>
         </div>
 
         {/* ==================== RIGHT COLUMN: REAL INTERACTIVE LIVE PREVIEW ==================== */}
-        <div className="xl:col-span-5 xl:sticky xl:top-24 min-w-0">
-          <div className="rounded-3xl border border-border bg-surface p-4 sm:p-5 shadow-xs space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
-                  Vista Previa en Vivo
-                </p>
-                <h3 className="font-display text-xl font-semibold text-fg">
-                  Así lo verán tus clientas
-                </h3>
-              </div>
-            </div>
-
+        <div className="xl:col-span-5 xl:sticky xl:top-24 min-w-0 space-y-4">
+          <CollapsibleSection
+            title="Vista Previa en Vivo"
+            subtitle="Simula cómo verán tu estudio las clientas en móvil o escritorio."
+            icon={<Eye className="h-4 w-4" />}
+            open={openLivePreview}
+            onToggle={() => setOpenLivePreview((v) => !v)}
+            bodyClassName="space-y-4"
+          >
             {renderLivePreviewCanvas(false)}
+          </CollapsibleSection>
 
-            {/* Save Bar Sticky Inside Preview Card on Desktop */}
-            <div className="border-t border-border/70 pt-3">
-              {isDirty ? (
-                <div className="space-y-2">
-                  <p className="text-center text-[11px] font-medium text-accent">
-                    Tienes cambios pendientes por publicar
-                  </p>
-                  <button
-                    type="submit"
-                    disabled={isPending}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-6 py-3 text-sm font-semibold text-accent-fg shadow-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                  >
-                    {isPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="h-4 w-4" />
-                    )}
-                    Guardar y publicar marca y tema
-                  </button>
-                </div>
-              ) : (
-                <p className="text-center text-xs text-muted-fg py-1">
-                  Sin cambios pendientes por guardar
+          {/* Save Bar Always Accessible */}
+          <div className="rounded-3xl border border-border bg-surface p-4 shadow-xs">
+            {isDirty ? (
+              <div className="space-y-2">
+                <p className="text-center text-[11px] font-medium text-accent">
+                  Tienes cambios pendientes por publicar
                 </p>
-              )}
-            </div>
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-6 py-3 text-sm font-semibold text-accent-fg shadow-sm hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  {isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4" />
+                  )}
+                  Guardar y publicar marca y tema
+                </button>
+              </div>
+            ) : (
+              <p className="text-center text-xs text-muted-fg py-1">
+                Sin cambios pendientes por guardar en Marca y Tema
+              </p>
+            )}
           </div>
         </div>
       </div>

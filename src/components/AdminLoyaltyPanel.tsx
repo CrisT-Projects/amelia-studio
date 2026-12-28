@@ -20,6 +20,10 @@ import {
   type StampRewardType,
 } from "@/lib/loyalty";
 import { updateLoyaltyConfigAction } from "@/app/admin/actions";
+import {
+  CollapsibleSection,
+  ExpandCollapseAllButton,
+} from "@/components/CollapsibleSection";
 import type { DiscountType, Service, SiteSettings } from "@/lib/types";
 
 interface AdminLoyaltyPanelProps {
@@ -45,6 +49,15 @@ export function AdminLoyaltyPanel({
     JSON.stringify(initialConfig)
   );
   const [isPending, startTransition] = useTransition();
+  const [openBirthday, setOpenBirthday] = useState(false);
+  const [openStamps, setOpenStamps] = useState(false);
+
+  const allExpanded = openBirthday && openStamps;
+  function handleToggleAll() {
+    const next = !allExpanded;
+    setOpenBirthday(next);
+    setOpenStamps(next);
+  }
 
   const isDirty = useMemo(
     () => JSON.stringify(draft) !== savedSnapshot,
@@ -115,11 +128,11 @@ export function AdminLoyaltyPanel({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 min-w-0 max-w-full">
       {/* Header */}
-      <div className="rounded-3xl border border-border bg-surface p-4 sm:p-6 shadow-xs">
+      <div className="min-w-0 max-w-full overflow-hidden rounded-3xl border border-border bg-surface p-4 sm:p-6 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0 flex-1">
             <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
               <Sparkles className="h-3.5 w-3.5" />
               Solo editable por la administradora
@@ -128,34 +141,36 @@ export function AdminLoyaltyPanel({
               Club AMELIA · Cumpleaños y Tarjeta de Sellos
             </h2>
             <p className="text-xs sm:text-sm text-muted-fg max-w-2xl">
-              Personaliza porcentajes, rangos de tiempo, mínimos de citas
-              completadas y premios. Las clientas ven su progreso en tiempo real
-              desde su panel y canjean automáticamente cuando cumplen los
-              requisitos.
+              Por defecto ambos programas inician desactivados para que puedas
+              personalizar porcentajes, rangos de tiempo y premios antes de
+              publicarlos a tus clientas.
             </p>
           </div>
+          <ExpandCollapseAllButton
+            allExpanded={allExpanded}
+            onToggle={handleToggleAll}
+          />
         </div>
       </div>
 
       {/* SECTION 1: TIERED BIRTHDAY DISCOUNTS */}
-      <div className="rounded-3xl border border-border bg-surface p-4 sm:p-6 shadow-xs space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-accent/15 text-accent">
-              <Cake className="h-5 w-5" />
-            </div>
-            <div>
-              <h3 className="font-display text-xl font-semibold text-fg">
-                1. Descuento de Cumpleaños por Nivel de Recurrencia
-              </h3>
-              <p className="text-xs text-muted-fg">
-                Premia con mayor descuento a las clientas recurrentes según sus
-                citas <strong>completadas</strong>.
-              </p>
-            </div>
-          </div>
-
-          <label className="inline-flex items-center gap-2 rounded-full border border-border bg-bg/60 px-3.5 py-1.5 text-xs font-semibold text-fg cursor-pointer">
+      <CollapsibleSection
+        title="1. Descuento de Cumpleaños por Nivel"
+        subtitle="Premia con mayor descuento a las clientas recurrentes según sus citas completadas."
+        icon={<Cake className="h-5 w-5" />}
+        badge={
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+              draft.birthdayEnabled
+                ? "bg-emerald-50 border border-emerald-300 text-emerald-900"
+                : "bg-surface-muted border border-border text-muted-fg"
+            }`}
+          >
+            {draft.birthdayEnabled ? "Activo" : "Desactivado"}
+          </span>
+        }
+        headerRight={
+          <label className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg/60 px-3 py-1.5 text-[11px] font-semibold text-fg cursor-pointer">
             <input
               type="checkbox"
               checked={draft.birthdayEnabled}
@@ -164,9 +179,15 @@ export function AdminLoyaltyPanel({
               }
               className="accent-accent"
             />
-            {draft.birthdayEnabled ? "Activo" : "Desactivado"}
+            <span className="hidden sm:inline">
+              {draft.birthdayEnabled ? "Activo" : "Activar"}
+            </span>
           </label>
-        </div>
+        }
+        open={openBirthday}
+        onToggle={() => setOpenBirthday((v) => !v)}
+        bodyClassName="space-y-4"
+      >
 
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <label className="space-y-1 text-xs">
@@ -311,28 +332,26 @@ export function AdminLoyaltyPanel({
             ))}
           </div>
         </div>
-      </div>
+      </CollapsibleSection>
 
       {/* SECTION 2: DIGITAL STAMPS / BADGES CARD */}
-      <div className="rounded-3xl border border-border bg-surface p-4 sm:p-6 shadow-xs space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-accent/15 text-accent">
-              <Award className="h-5 w-5" />
-            </div>
-            <div>
-              <h3 className="font-display text-xl font-semibold text-fg">
-                2. Sistema de Insignias / Sellos por Servicio
-              </h3>
-              <p className="text-xs text-muted-fg">
-                Cada cita marcada como <strong>Completada</strong> suma 1 sello.
-                Al completar la meta en el tiempo configurado, la clienta
-                desbloquea su premio.
-              </p>
-            </div>
-          </div>
-
-          <label className="inline-flex items-center gap-2 rounded-full border border-border bg-bg/60 px-3.5 py-1.5 text-xs font-semibold text-fg cursor-pointer">
+      <CollapsibleSection
+        title="2. Sistema de Insignias / Sellos por Servicio"
+        subtitle="Cada cita completada suma 1 sello. Al completar la meta, la clienta desbloquea su premio."
+        icon={<Award className="h-5 w-5" />}
+        badge={
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+              draft.stampsEnabled
+                ? "bg-emerald-50 border border-emerald-300 text-emerald-900"
+                : "bg-surface-muted border border-border text-muted-fg"
+            }`}
+          >
+            {draft.stampsEnabled ? "Activo" : "Desactivado"}
+          </span>
+        }
+        headerRight={
+          <label className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg/60 px-3 py-1.5 text-[11px] font-semibold text-fg cursor-pointer">
             <input
               type="checkbox"
               checked={draft.stampsEnabled}
@@ -341,9 +360,15 @@ export function AdminLoyaltyPanel({
               }
               className="accent-accent"
             />
-            {draft.stampsEnabled ? "Activo" : "Desactivado"}
+            <span className="hidden sm:inline">
+              {draft.stampsEnabled ? "Activo" : "Activar"}
+            </span>
           </label>
-        </div>
+        }
+        open={openStamps}
+        onToggle={() => setOpenStamps((v) => !v)}
+        bodyClassName="space-y-4"
+      >
 
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="space-y-1 text-xs">
@@ -558,7 +583,7 @@ export function AdminLoyaltyPanel({
             )}
           </div>
         </div>
-      </div>
+      </CollapsibleSection>
 
       {/* Dirty-State Save Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface p-4 shadow-xs">

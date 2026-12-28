@@ -754,7 +754,7 @@ export function ClientBookingPanel({
 
     return (
       <div
-        className={`rounded-2xl border border-accent/35 bg-accent/8 ${
+        className={`min-w-0 max-w-full overflow-hidden rounded-2xl border border-accent/35 bg-accent/8 ${
           compact ? "p-3" : "p-3.5 sm:p-4"
         } space-y-2`}
       >
@@ -1388,13 +1388,13 @@ export function ClientBookingPanel({
         )}
 
         {activeTab === "book" ? (
-          <div className="mt-6 grid gap-6 lg:mt-8 lg:grid-cols-12 lg:gap-8">
+          <div className="mt-6 grid grid-cols-1 gap-6 lg:mt-8 lg:grid-cols-12 lg:gap-8 min-w-0">
             {/* Left column: Club AMELIA Loyalty, Recent Selections, Multi-Services, Addons, Date & Slots */}
-            <div className="space-y-5 sm:space-y-7 lg:col-span-8">
+            <div className="min-w-0 space-y-5 sm:space-y-7 lg:col-span-8">
               {/* Club AMELIA: Digital Stamps & Tiered Birthday Card */}
               {(loyaltySummary.config.stampsEnabled ||
                 loyaltySummary.config.birthdayEnabled) && (
-                <section className="rounded-3xl border border-accent/35 bg-surface p-4 sm:p-5 shadow-xs space-y-4">
+                <section className="min-w-0 max-w-full overflow-hidden rounded-3xl border border-accent/35 bg-surface p-4 sm:p-5 shadow-xs space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">

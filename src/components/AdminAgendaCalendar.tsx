@@ -27,10 +27,12 @@ import {
 import { formatCurrency, formatDuration } from "@/lib/themes";
 import { StatusBadge } from "@/components/StatusBadge";
 import { AddToCalendarButton } from "@/components/AddToCalendarButton";
+import { InlineAppointmentEditor } from "@/components/InlineAppointmentEditor";
 import type {
   Appointment,
   AppointmentStatus,
   BlockedDate,
+  Service,
   SiteSettings,
 } from "@/lib/types";
 
@@ -43,6 +45,7 @@ interface AdminAgendaCalendarProps {
   onNavigate: (nextDate: string) => void;
   appointments: Appointment[];
   blockedDates: BlockedDate[];
+  services: Service[];
   settings: SiteSettings;
   loading: boolean;
   selectedAppointment: Appointment | null;
@@ -51,6 +54,7 @@ interface AdminAgendaCalendarProps {
   onStatusChange: (appointmentId: string, status: AppointmentStatus) => void;
   onReschedule: (appt: Appointment) => void;
   onEditAppointment?: (appt: Appointment) => void;
+  onAppointmentEdited?: (updated: Appointment) => void;
   onDeleteCancelled?: (appointmentId: string) => void;
   onOpenDayList?: (isoDate: string) => void;
 }
@@ -277,6 +281,7 @@ export function AdminAgendaCalendar({
   onNavigate,
   appointments,
   blockedDates,
+  services,
   settings,
   loading,
   selectedAppointment,
@@ -285,6 +290,7 @@ export function AdminAgendaCalendar({
   onStatusChange,
   onReschedule,
   onEditAppointment,
+  onAppointmentEdited,
   onDeleteCancelled,
   onOpenDayList,
 }: AdminAgendaCalendarProps) {
@@ -298,11 +304,13 @@ export function AdminAgendaCalendar({
   const [mobileWeekMode, setMobileWeekMode] = useState<"timeline" | "compact">(
     "timeline"
   );
+  const [editingSelectedInline, setEditingSelectedInline] = useState(false);
 
   const isAllStatusesActive = activeStatuses.length === ALL_STATUSES.length;
 
-  // Smoothly scroll the details panel into view whenever an appointment is selected
+  // Reset inline editor & scroll details panel into view whenever selected appointment changes
   useEffect(() => {
+    setEditingSelectedInline(false);
     if (selectedAppointment && detailPanelRef.current) {
       detailPanelRef.current.scrollIntoView({
         behavior: "smooth",
@@ -502,9 +510,9 @@ export function AdminAgendaCalendar({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 min-w-0 max-w-full">
       {/* Calendar Header Toolbar + Status Legend / Filter */}
-      <div className="rounded-3xl border border-border bg-surface p-3.5 sm:p-4 shadow-xs space-y-3">
+      <div className="min-w-0 max-w-full overflow-hidden rounded-3xl border border-border bg-surface p-3.5 sm:p-4 shadow-xs space-y-3">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -622,7 +630,7 @@ export function AdminAgendaCalendar({
         <>
           {/* ==================== DAY VIEW (Microsoft Teams Timeline) ==================== */}
           {granularity === "day" && (
-            <div className="rounded-3xl border border-border bg-surface p-3.5 sm:p-5 shadow-xs space-y-3">
+            <div className="min-w-0 max-w-full overflow-hidden rounded-3xl border border-border bg-surface p-3.5 sm:p-5 shadow-xs space-y-3">
               {!dayIsWorking && (
                 <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-950">
                   <Ban className="h-4 w-4 shrink-0 text-amber-700" />
@@ -1087,13 +1095,13 @@ export function AdminAgendaCalendar({
                     </div>
                   </div>
 
-                  <div className="rounded-3xl border border-border bg-surface p-4 shadow-xs space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
+                  <div className="min-w-0 max-w-full overflow-hidden rounded-3xl border border-border bg-surface p-4 shadow-xs space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <div className="min-w-0 flex-1">
                         <p className="text-[11px] font-semibold uppercase tracking-wider text-accent">
                           Citas del día · Toca una para gestionar
                         </p>
-                        <p className="truncate text-sm font-semibold capitalize text-fg">
+                        <p className="text-sm font-semibold capitalize text-fg break-words leading-snug">
                           {formatDateSpanish(effectiveWeekDate)}
                         </p>
                       </div>
@@ -1114,7 +1122,7 @@ export function AdminAgendaCalendar({
                         {selectedWeekBlocks.map((b) => (
                           <p
                             key={b.id}
-                            className="rounded-lg border border-dashed border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-950"
+                            className="rounded-lg border border-dashed border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-950 break-words"
                           >
                             Bloqueado
                             {b.start_time && b.end_time
@@ -1135,14 +1143,14 @@ export function AdminAgendaCalendar({
                         para este día.
                       </p>
                     ) : (
-                      <div className="space-y-2">
+                      <div className="grid grid-cols-1 gap-2 min-w-0">
                         {selectedWeekAppts.map((appt) => (
                           <button
                             key={appt.id}
                             type="button"
                             data-calendar-event="true"
                             onClick={() => handleSelectEvent(appt)}
-                            className={`flex w-full items-center justify-between gap-2 rounded-lg border border-l-4 px-3 py-2 text-left transition cursor-pointer ${
+                            className={`flex w-full min-w-0 max-w-full items-center justify-between gap-2 overflow-hidden rounded-lg border border-l-4 px-3 py-2 text-left transition cursor-pointer ${
                               STATUS_META[appt.status].teamsCardClass
                             } ${
                               selectedAppointment?.id === appt.id
@@ -1150,8 +1158,8 @@ export function AdminAgendaCalendar({
                                 : ""
                             }`}
                           >
-                            <div className="min-w-0">
-                              <p className="text-[11px] font-bold opacity-85">
+                            <div className="min-w-0 flex-1 overflow-hidden">
+                              <p className="truncate text-[11px] font-bold opacity-85">
                                 {formatTime12h(appt.start_time)} –{" "}
                                 {formatTime12h(appt.end_time)}
                               </p>
@@ -1162,7 +1170,7 @@ export function AdminAgendaCalendar({
                                 {appt.main_service_name}
                               </p>
                             </div>
-                            <span className="shrink-0 text-xs font-bold">
+                            <span className="shrink-0 whitespace-nowrap text-xs font-bold">
                               {formatCurrency(
                                 Number(appt.total_price),
                                 settings.currency_code,
@@ -1325,19 +1333,19 @@ export function AdminAgendaCalendar({
               </div>
 
               {/* Selected Month Day Preview Strip (Mobile AND Desktop — tap any card to open Details below!) */}
-              <div className="rounded-3xl border border-border bg-surface p-4 shadow-xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-accent">
+              <div className="min-w-0 max-w-full overflow-hidden rounded-3xl border border-border bg-surface p-4 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-accent leading-snug">
                       Vista previa del día · Toca una cita para ver detalles
                     </p>
-                    <p className="truncate text-sm font-semibold capitalize text-fg">
+                    <p className="mt-0.5 text-sm font-semibold capitalize text-fg break-words leading-snug">
                       {formatDateSpanish(effectiveMonthDate)} (
                       {selectedMonthAppts.length}{" "}
                       {selectedMonthAppts.length === 1 ? "cita" : "citas"})
                     </p>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => {
@@ -1367,7 +1375,7 @@ export function AdminAgendaCalendar({
                     {selectedMonthBlocks.map((b) => (
                       <p
                         key={b.id}
-                        className="rounded-lg border border-dashed border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-950"
+                        className="rounded-lg border border-dashed border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-950 break-words"
                       >
                         Bloqueado
                         {b.start_time && b.end_time
@@ -1388,14 +1396,14 @@ export function AdminAgendaCalendar({
                     este día.
                   </p>
                 ) : (
-                  <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 min-w-0">
                     {selectedMonthAppts.map((appt) => (
                       <button
                         key={appt.id}
                         type="button"
                         data-calendar-event="true"
                         onClick={() => handleSelectEvent(appt)}
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg border border-l-4 px-3 py-2 text-left transition cursor-pointer ${
+                        className={`flex w-full min-w-0 max-w-full items-center justify-between gap-2 overflow-hidden rounded-lg border border-l-4 px-3 py-2 text-left transition cursor-pointer ${
                           STATUS_META[appt.status].teamsCardClass
                         } ${
                           selectedAppointment?.id === appt.id
@@ -1403,8 +1411,8 @@ export function AdminAgendaCalendar({
                             : ""
                         }`}
                       >
-                        <div className="min-w-0">
-                          <p className="text-[11px] font-bold opacity-85">
+                        <div className="min-w-0 flex-1 overflow-hidden">
+                          <p className="truncate text-[11px] font-bold opacity-85">
                             {formatTime12h(appt.start_time)} –{" "}
                             {formatTime12h(appt.end_time)}
                           </p>
@@ -1415,7 +1423,7 @@ export function AdminAgendaCalendar({
                             {appt.main_service_name}
                           </p>
                         </div>
-                        <span className="shrink-0 text-xs font-bold">
+                        <span className="shrink-0 whitespace-nowrap text-xs font-bold">
                           {formatCurrency(
                             Number(appt.total_price),
                             settings.currency_code,
@@ -1432,218 +1440,243 @@ export function AdminAgendaCalendar({
         </>
       )}
 
-      {/* Selected Appointment Quick Action & Edit Details Panel (Below Day, Week, and Month) */}
+      {/* Selected Appointment Quick Action & Inline Edit Details Panel (Below Day, Week, and Month) */}
       {selectedAppointment && (
         <div
           ref={detailPanelRef}
-          className="rounded-3xl border-2 border-accent/55 bg-surface p-4 sm:p-5 shadow-md space-y-4"
+          className="min-w-0 max-w-full overflow-hidden"
         >
-          <div className="flex items-start justify-between gap-3">
-            <div className="space-y-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge status={selectedAppointment.status} />
-                <span className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-2.5 py-0.5 text-xs font-semibold text-fg">
-                  <Clock className="h-3.5 w-3.5 text-accent" />
-                  {formatTime12h(selectedAppointment.start_time)} –{" "}
-                  {formatTime12h(selectedAppointment.end_time)}
-                </span>
-                <span className="text-xs font-medium capitalize text-muted-fg">
-                  {formatDateSpanish(selectedAppointment.appointment_date)}
-                </span>
-              </div>
-              <h3 className="text-base font-semibold text-fg break-words">
-                {selectedAppointment.client_name}{" "}
-                <span className="text-xs font-normal text-muted-fg">
-                  ({selectedAppointment.client_email})
-                </span>
-              </h3>
-              <p className="text-sm text-fg">
-                <strong>{selectedAppointment.main_service_name}</strong> ·{" "}
-                {formatDuration(selectedAppointment.total_duration_minutes)} ·{" "}
-                <span className="font-semibold text-accent">
-                  {formatCurrency(
-                    Number(selectedAppointment.total_price),
-                    settings.currency_code,
-                    settings.currency_locale
-                  )}
-                </span>
-              </p>
-              {Array.isArray(selectedAppointment.addons) &&
-                selectedAppointment.addons.length > 0 && (
-                  <p className="text-xs text-muted-fg">
-                    Adicionales:{" "}
-                    {selectedAppointment.addons
-                      .map((a) =>
-                        a.quantity > 1 ? `${a.name} × ${a.quantity}` : a.name
-                      )
-                      .join(", ")}
+          {editingSelectedInline ? (
+            <InlineAppointmentEditor
+              appointment={selectedAppointment}
+              services={services}
+              blockedDates={blockedDates}
+              settings={settings}
+              onCancel={() => setEditingSelectedInline(false)}
+              onSaved={(updated) => {
+                setEditingSelectedInline(false);
+                onSelectAppointment(updated);
+                onAppointmentEdited?.(updated);
+              }}
+            />
+          ) : (
+            <div className="min-w-0 max-w-full overflow-hidden rounded-3xl border-2 border-accent/55 bg-surface p-4 sm:p-5 shadow-md space-y-4">
+              <div className="flex items-start justify-between gap-2 sm:gap-3 min-w-0">
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge status={selectedAppointment.status} />
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-2.5 py-0.5 text-xs font-semibold text-fg">
+                      <Clock className="h-3.5 w-3.5 text-accent" />
+                      {formatTime12h(selectedAppointment.start_time)} –{" "}
+                      {formatTime12h(selectedAppointment.end_time)}
+                    </span>
+                    <span className="text-xs font-medium capitalize text-muted-fg break-words">
+                      {formatDateSpanish(selectedAppointment.appointment_date)}
+                    </span>
+                  </div>
+                  <h3 className="text-base font-semibold text-fg break-words">
+                    {selectedAppointment.client_name}{" "}
+                    <span className="text-xs font-normal text-muted-fg break-all">
+                      ({selectedAppointment.client_email})
+                    </span>
+                  </h3>
+                  <p className="text-sm text-fg break-words">
+                    <strong>{selectedAppointment.main_service_name}</strong> ·{" "}
+                    {formatDuration(selectedAppointment.total_duration_minutes)} ·{" "}
+                    <span className="font-semibold text-accent whitespace-nowrap">
+                      {formatCurrency(
+                        Number(selectedAppointment.total_price),
+                        settings.currency_code,
+                        settings.currency_locale
+                      )}
+                    </span>
                   </p>
-                )}
-              {selectedAppointment.notes && (
-                <p className="text-xs italic text-muted-fg">
-                  Nota: “{selectedAppointment.notes}”
-                </p>
-              )}
-            </div>
+                  {Array.isArray(selectedAppointment.addons) &&
+                    selectedAppointment.addons.length > 0 && (
+                      <p className="text-xs text-muted-fg break-words">
+                        Adicionales:{" "}
+                        {selectedAppointment.addons
+                          .map((a) =>
+                            a.quantity > 1
+                              ? `${a.name} × ${a.quantity}`
+                              : a.name
+                          )
+                          .join(", ")}
+                      </p>
+                    )}
+                  {selectedAppointment.notes && (
+                    <p className="text-xs italic text-muted-fg break-words">
+                      Nota: “{selectedAppointment.notes}”
+                    </p>
+                  )}
+                </div>
 
-            <div className="flex items-center gap-1 shrink-0">
-              {onEditAppointment && (
-                <button
-                  type="button"
-                  onClick={() => onEditAppointment(selectedAppointment)}
-                  title="Modificar reserva"
-                  aria-label="Modificar reserva"
-                  className="inline-flex items-center gap-1 rounded-xl border border-accent/40 bg-accent/10 px-2.5 py-1.5 text-xs font-semibold text-accent hover:bg-accent hover:text-accent-fg transition cursor-pointer"
-                >
-                  <Edit3 className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Editar</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onSelectAppointment(null)}
-                aria-label="Cerrar detalle"
-                className="rounded-full p-1.5 text-muted-fg hover:bg-surface-muted cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-            <div className="flex flex-wrap items-center gap-2">
-              {selectedAppointment.status === "pending" && (
-                <button
-                  type="button"
-                  disabled={updatingApptId === selectedAppointment.id}
-                  onClick={() =>
-                    onStatusChange(selectedAppointment.id, "confirmed")
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-40 transition cursor-pointer"
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  Confirmar
-                </button>
-              )}
-
-              {selectedAppointment.status === "confirmed" && (
-                <button
-                  type="button"
-                  disabled={updatingApptId === selectedAppointment.id}
-                  onClick={() =>
-                    onStatusChange(selectedAppointment.id, "completed")
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-3 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-blue-800 disabled:opacity-40 transition cursor-pointer"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Completar
-                </button>
-              )}
-
-              {selectedAppointment.status === "completed" && (
-                <div className="inline-flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-muted-fg">
-                    Cambiar estado:
-                  </span>
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    disabled={updatingApptId === selectedAppointment.id}
-                    onClick={() =>
-                      onStatusChange(selectedAppointment.id, "confirmed")
-                    }
-                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-600 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-600 hover:text-white disabled:opacity-40 transition cursor-pointer"
+                    onClick={() => {
+                      if (onAppointmentEdited) {
+                        setEditingSelectedInline(true);
+                      } else {
+                        onEditAppointment?.(selectedAppointment);
+                      }
+                    }}
+                    title="Modificar reserva en esta tarjeta"
+                    aria-label="Modificar reserva"
+                    className="inline-flex items-center gap-1 rounded-xl border border-accent/40 bg-accent/10 px-2.5 py-1.5 text-xs font-semibold text-accent hover:bg-accent hover:text-accent-fg transition cursor-pointer"
                   >
-                    Confirmada
+                    <Edit3 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Editar</span>
                   </button>
                   <button
                     type="button"
-                    disabled={updatingApptId === selectedAppointment.id}
-                    onClick={() =>
-                      onStatusChange(selectedAppointment.id, "pending")
-                    }
-                    className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-200 disabled:opacity-40 transition cursor-pointer"
+                    onClick={() => onSelectAppointment(null)}
+                    aria-label="Cerrar detalle"
+                    className="rounded-full p-1.5 text-muted-fg hover:bg-surface-muted cursor-pointer"
                   >
-                    Pendiente
-                  </button>
-                  <button
-                    type="button"
-                    disabled={updatingApptId === selectedAppointment.id}
-                    onClick={() =>
-                      onStatusChange(selectedAppointment.id, "cancelled")
-                    }
-                    className="inline-flex items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-900 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
-                  >
-                    Cancelada
+                    <X className="h-4 w-4" />
                   </button>
                 </div>
-              )}
+              </div>
 
-              {(selectedAppointment.status === "pending" ||
-                selectedAppointment.status === "confirmed") && (
-                <button
-                  type="button"
-                  disabled={updatingApptId === selectedAppointment.id}
-                  onClick={() =>
-                    onStatusChange(selectedAppointment.id, "cancelled")
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
-                >
-                  <XCircle className="h-3.5 w-3.5" />
-                  Cancelar
-                </button>
-              )}
-
-              {selectedAppointment.status === "cancelled" && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onReschedule(selectedAppointment)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-fg shadow-2xs hover:opacity-90 transition cursor-pointer"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    Reagendar
-                  </button>
-                  {onDeleteCancelled && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedAppointment.status === "pending" && (
                     <button
                       type="button"
                       disabled={updatingApptId === selectedAppointment.id}
-                      onClick={() => onDeleteCancelled(selectedAppointment.id)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
+                      onClick={() =>
+                        onStatusChange(selectedAppointment.id, "confirmed")
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-40 transition cursor-pointer"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Eliminar
+                      <Check className="h-3.5 w-3.5" />
+                      Confirmar
                     </button>
                   )}
-                </>
-              )}
-            </div>
 
-            {selectedAppointment.status === "confirmed" && (
-              <AddToCalendarButton
-                event={{
-                  id: selectedAppointment.id,
-                  brandName: settings.brand_name,
-                  appointmentDate: selectedAppointment.appointment_date,
-                  startTime: selectedAppointment.start_time,
-                  endTime: selectedAppointment.end_time,
-                  mainServiceName: selectedAppointment.main_service_name,
-                  addons: Array.isArray(selectedAppointment.addons)
-                    ? selectedAppointment.addons
-                    : [],
-                  totalDurationMinutes:
-                    selectedAppointment.total_duration_minutes,
-                  totalPrice: Number(selectedAppointment.total_price),
-                  currencyCode: settings.currency_code,
-                  currencyLocale: settings.currency_locale,
-                  clientName: selectedAppointment.client_name,
-                  clientEmail: selectedAppointment.client_email,
-                  notes: selectedAppointment.notes,
-                  timezone: settings.studio_timezone || "America/Bogota",
-                  perspective: "admin",
-                }}
-              />
-            )}
-          </div>
+                  {selectedAppointment.status === "confirmed" && (
+                    <button
+                      type="button"
+                      disabled={updatingApptId === selectedAppointment.id}
+                      onClick={() =>
+                        onStatusChange(selectedAppointment.id, "completed")
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-3 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-blue-800 disabled:opacity-40 transition cursor-pointer"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Completar
+                    </button>
+                  )}
+
+                  {selectedAppointment.status === "completed" && (
+                    <div className="inline-flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-muted-fg">
+                        Cambiar estado:
+                      </span>
+                      <button
+                        type="button"
+                        disabled={updatingApptId === selectedAppointment.id}
+                        onClick={() =>
+                          onStatusChange(selectedAppointment.id, "confirmed")
+                        }
+                        className="inline-flex items-center gap-1 rounded-xl border border-emerald-600 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-600 hover:text-white disabled:opacity-40 transition cursor-pointer"
+                      >
+                        Confirmada
+                      </button>
+                      <button
+                        type="button"
+                        disabled={updatingApptId === selectedAppointment.id}
+                        onClick={() =>
+                          onStatusChange(selectedAppointment.id, "pending")
+                        }
+                        className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-200 disabled:opacity-40 transition cursor-pointer"
+                      >
+                        Pendiente
+                      </button>
+                      <button
+                        type="button"
+                        disabled={updatingApptId === selectedAppointment.id}
+                        onClick={() =>
+                          onStatusChange(selectedAppointment.id, "cancelled")
+                        }
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-900 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
+                      >
+                        Cancelada
+                      </button>
+                    </div>
+                  )}
+
+                  {(selectedAppointment.status === "pending" ||
+                    selectedAppointment.status === "confirmed") && (
+                    <button
+                      type="button"
+                      disabled={updatingApptId === selectedAppointment.id}
+                      onClick={() =>
+                        onStatusChange(selectedAppointment.id, "cancelled")
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      Cancelar
+                    </button>
+                  )}
+
+                  {selectedAppointment.status === "cancelled" && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onReschedule(selectedAppointment)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-fg shadow-2xs hover:opacity-90 transition cursor-pointer"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Reagendar
+                      </button>
+                      {onDeleteCancelled && (
+                        <button
+                          type="button"
+                          disabled={updatingApptId === selectedAppointment.id}
+                          onClick={() =>
+                            onDeleteCancelled(selectedAppointment.id)
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800 hover:bg-rose-100 disabled:opacity-40 transition cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Eliminar
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {selectedAppointment.status === "confirmed" && (
+                  <AddToCalendarButton
+                    event={{
+                      id: selectedAppointment.id,
+                      brandName: settings.brand_name,
+                      appointmentDate: selectedAppointment.appointment_date,
+                      startTime: selectedAppointment.start_time,
+                      endTime: selectedAppointment.end_time,
+                      mainServiceName: selectedAppointment.main_service_name,
+                      addons: Array.isArray(selectedAppointment.addons)
+                        ? selectedAppointment.addons
+                        : [],
+                      totalDurationMinutes:
+                        selectedAppointment.total_duration_minutes,
+                      totalPrice: Number(selectedAppointment.total_price),
+                      currencyCode: settings.currency_code,
+                      currencyLocale: settings.currency_locale,
+                      clientName: selectedAppointment.client_name,
+                      clientEmail: selectedAppointment.client_email,
+                      notes: selectedAppointment.notes,
+                      timezone: settings.studio_timezone || "America/Bogota",
+                      perspective: "admin",
+                    }}
+                  />
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

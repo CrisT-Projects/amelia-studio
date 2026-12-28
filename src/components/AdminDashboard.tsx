@@ -21,6 +21,7 @@ import {
   Eye,
   EyeOff,
   Gift,
+  KeyRound,
   List,
   Loader2,
   LogOut,
@@ -69,6 +70,11 @@ import { AdminModularThemeStudio } from "@/components/AdminModularThemeStudio";
 import { AdminClientsPanel } from "@/components/AdminClientsPanel";
 import { AdminLoyaltyPanel } from "@/components/AdminLoyaltyPanel";
 import { AdminPromotionsPanel } from "@/components/AdminPromotionsPanel";
+import {
+  CollapsibleSection,
+  ExpandCollapseAllButton,
+} from "@/components/CollapsibleSection";
+import { InlineAppointmentEditor } from "@/components/InlineAppointmentEditor";
 import { ShareStudioModal } from "@/components/ShareStudioModal";
 import { ServiceSortControl } from "@/components/ServiceSortControl";
 import { PushNotificationToggle } from "@/components/PushNotificationToggle";
@@ -361,6 +367,23 @@ export function AdminDashboard({
       ? "modular"
       : "classic"
   );
+  const [inlineEditingApptId, setInlineEditingApptId] = useState<string | null>(
+    null
+  );
+  const [openPaymentKeyCard, setOpenPaymentKeyCard] = useState(false);
+  const [brandingExpandAll, setBrandingExpandAll] = useState<{
+    version: number;
+    open: boolean;
+  }>({ version: 0, open: false });
+
+  function handleToggleAllBrandingSections() {
+    const nextOpen = !brandingExpandAll.open;
+    setOpenPaymentKeyCard(nextOpen);
+    setBrandingExpandAll((prev) => ({
+      version: prev.version + 1,
+      open: nextOpen,
+    }));
+  }
 
   const [toast, setToast] = useState<{
     type: "success" | "error";
@@ -1915,6 +1938,7 @@ export function AdminDashboard({
                 }
                 appointments={calendarAppointments}
                 blockedDates={blockedDates}
+                services={services}
                 settings={settings}
                 loading={loadingAgenda}
                 selectedAppointment={selectedCalAppt}
@@ -1923,6 +1947,9 @@ export function AdminDashboard({
                 onStatusChange={handleStatusChange}
                 onReschedule={openRescheduleModal}
                 onEditAppointment={openEditAppointmentModal}
+                onAppointmentEdited={(saved) =>
+                  handleAdminBookingSuccess(saved, "modified")
+                }
                 onDeleteCancelled={handleDeleteCancelledAppointment}
                 onOpenDayList={(isoDate) => {
                   setAgendaDisplay("list");
@@ -2011,85 +2038,99 @@ export function AdminDashboard({
                       </p>
                     </div>
                   ) : (
-                    <div className="space-y-3">
-                      {appointments.map((appt) => (
-                        <div
-                          key={appt.id}
-                          className="relative flex flex-col justify-between gap-3 rounded-2xl border border-border bg-surface p-4 sm:p-5 shadow-xs lg:flex-row lg:items-center"
-                        >
-                          {/* Small Top-Right Edit Pencil (available in ANY status) */}
-                          <button
-                            type="button"
-                            onClick={() => openEditAppointmentModal(appt)}
-                            title="Modificar reserva"
-                            aria-label={`Modificar reserva de ${appt.client_name}`}
-                            className="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-lg border border-border/70 bg-bg/70 text-muted-fg transition hover:border-accent/50 hover:bg-accent/10 hover:text-accent cursor-pointer"
+                    <div className="space-y-3 min-w-0">
+                      {appointments.map((appt) =>
+                        inlineEditingApptId === appt.id ? (
+                          <InlineAppointmentEditor
+                            key={appt.id}
+                            appointment={appt}
+                            services={services}
+                            blockedDates={blockedDates}
+                            settings={settings}
+                            onCancel={() => setInlineEditingApptId(null)}
+                            onSaved={(saved) => {
+                              setInlineEditingApptId(null);
+                              handleAdminBookingSuccess(saved, "modified");
+                            }}
+                          />
+                        ) : (
+                          <div
+                            key={appt.id}
+                            className="relative flex min-w-0 max-w-full flex-col justify-between gap-3 overflow-hidden rounded-2xl border border-border bg-surface p-4 sm:p-5 shadow-xs lg:flex-row lg:items-center"
                           >
-                            <Edit3 className="h-3.5 w-3.5" />
-                          </button>
+                            {/* Small Top-Right Edit Pencil (opens inline edit right on this card!) */}
+                            <button
+                              type="button"
+                              onClick={() => setInlineEditingApptId(appt.id)}
+                              title="Modificar reserva en esta tarjeta"
+                              aria-label={`Modificar reserva de ${appt.client_name}`}
+                              className="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-lg border border-border/70 bg-bg/70 text-muted-fg transition hover:border-accent/50 hover:bg-accent/10 hover:text-accent cursor-pointer"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
 
-                          <div className="space-y-1 pr-9 lg:pr-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-2.5 py-0.5 text-xs font-semibold text-fg">
-                                <Clock className="h-3.5 w-3.5 text-accent" />
-                                {formatTime12h(appt.start_time)} –{" "}
-                                {formatTime12h(appt.end_time)}
-                              </span>
-                              {listMode !== "day" && (
-                                <span className="text-xs font-medium text-muted-fg capitalize">
-                                  {formatDateSpanish(appt.appointment_date)}
+                            <div className="min-w-0 flex-1 space-y-1 pr-9 lg:pr-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-2.5 py-0.5 text-xs font-semibold text-fg">
+                                  <Clock className="h-3.5 w-3.5 text-accent" />
+                                  {formatTime12h(appt.start_time)} –{" "}
+                                  {formatTime12h(appt.end_time)}
                                 </span>
-                              )}
-                              <StatusBadge status={appt.status} />
-                              {appt.reminder_sent_at && (
-                                <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] text-muted-fg">
-                                  <Bell className="h-2.5 w-2.5 text-accent" />
-                                  Recordatorio enviado
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex flex-wrap items-baseline gap-2">
-                              <h3 className="text-sm sm:text-base font-semibold text-fg">
-                                {appt.client_name}
-                              </h3>
-                              <span className="text-xs text-muted-fg">
-                                {appt.client_email}
-                              </span>
-                            </div>
-
-                            <p className="text-xs sm:text-sm text-fg">
-                              <strong>{appt.main_service_name}</strong> ·{" "}
-                              {formatDuration(appt.total_duration_minutes)} ·{" "}
-                              <span className="font-semibold">
-                                {formatCurrency(
-                                  Number(appt.total_price),
-                                  settings.currency_code,
-                                  settings.currency_locale
+                                {listMode !== "day" && (
+                                  <span className="text-xs font-medium text-muted-fg capitalize break-words">
+                                    {formatDateSpanish(appt.appointment_date)}
+                                  </span>
                                 )}
-                              </span>
-                            </p>
+                                <StatusBadge status={appt.status} />
+                                {appt.reminder_sent_at && (
+                                  <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] text-muted-fg">
+                                    <Bell className="h-2.5 w-2.5 text-accent" />
+                                    Recordatorio enviado
+                                  </span>
+                                )}
+                              </div>
 
-                            {Array.isArray(appt.addons) &&
-                              appt.addons.length > 0 && (
-                                <p className="text-xs text-muted-fg">
-                                  Adicionales:{" "}
-                                  {appt.addons
-                                    .map((a) =>
-                                      a.quantity > 1
-                                        ? `${a.name} × ${a.quantity}`
-                                        : a.name
-                                    )
-                                    .join(", ")}
+                              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                                <h3 className="text-sm sm:text-base font-semibold text-fg break-words">
+                                  {appt.client_name}
+                                </h3>
+                                <span className="text-xs text-muted-fg break-all">
+                                  {appt.client_email}
+                                </span>
+                              </div>
+
+                              <p className="text-xs sm:text-sm text-fg break-words">
+                                <strong>{appt.main_service_name}</strong> ·{" "}
+                                {formatDuration(appt.total_duration_minutes)} ·{" "}
+                                <span className="font-semibold whitespace-nowrap">
+                                  {formatCurrency(
+                                    Number(appt.total_price),
+                                    settings.currency_code,
+                                    settings.currency_locale
+                                  )}
+                                </span>
+                              </p>
+
+                              {Array.isArray(appt.addons) &&
+                                appt.addons.length > 0 && (
+                                  <p className="text-xs text-muted-fg break-words">
+                                    Adicionales:{" "}
+                                    {appt.addons
+                                      .map((a) =>
+                                        a.quantity > 1
+                                          ? `${a.name} × ${a.quantity}`
+                                          : a.name
+                                      )
+                                      .join(", ")}
+                                  </p>
+                                )}
+
+                              {appt.notes && (
+                                <p className="text-xs italic text-muted-fg break-words">
+                                  Nota: “{appt.notes}”
                                 </p>
                               )}
-
-                            {appt.notes && (
-                              <p className="text-xs italic text-muted-fg">
-                                Nota: “{appt.notes}”
-                              </p>
-                            )}
-                          </div>
+                            </div>
 
                           {/* Contextual Status Controls */}
                           <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-3 lg:border-0 lg:pt-0 lg:pr-9 shrink-0">
@@ -2228,7 +2269,8 @@ export function AdminDashboard({
                             )}
                           </div>
                         </div>
-                      ))}
+                        )
+                      )}
                     </div>
                   )}
                 </div>
@@ -3395,6 +3437,11 @@ export function AdminDashboard({
                 onAnnouncementCreated={(item) =>
                   setAnnouncements((prev) => [item, ...prev])
                 }
+                onAnnouncementUpdated={(updated) =>
+                  setAnnouncements((prev) =>
+                    prev.map((a) => (a.id === updated.id ? updated : a))
+                  )
+                }
                 onNotify={notify}
               />
             ) : (
@@ -3423,20 +3470,41 @@ export function AdminDashboard({
 
         {/* ==================== TAB 6: ADVANCED BRANDING, PAYMENT KEY & THEME STUDIO ==================== */}
         {activeTab === "branding" && (
-          <div className="space-y-4">
-            {/* Payment Key Settings Card (visible to clients for 1-click copy) */}
-            <div className="mt-6 rounded-3xl border border-border bg-surface p-4 sm:p-5 shadow-xs space-y-3">
+          <div className="mt-6 space-y-4 sm:mt-8 min-w-0 max-w-full">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <h2 className="font-display text-2xl sm:text-3xl font-semibold text-fg">
+                  Marca, Tema y Llave de Pago
+                </h2>
+                <p className="mt-0.5 text-xs text-muted-fg">
+                  Despliega cada sección o usa “Desplegar todo” para configurar
+                  tu llave de pago, colores, tipografía y temporada.
+                </p>
+              </div>
+              <ExpandCollapseAllButton
+                allExpanded={brandingExpandAll.open}
+                onToggle={handleToggleAllBrandingSections}
+              />
+            </div>
+
+            {/* Collapsible Payment Key Settings Card (visible to clients for 1-click copy) */}
+            <CollapsibleSection
+              title="Llave de Pago para Clientas"
+              subtitle={
+                settings.payment_key
+                  ? `${settings.payment_key_label || "Llave de pago"}: ${settings.payment_key}`
+                  : "Configura tu llave (Bre-B, Nequi, Daviplata) para que tus clientas la copien en 1 clic."
+              }
+              icon={<KeyRound className="h-4 w-4" />}
+              open={openPaymentKeyCard}
+              onToggle={() => setOpenPaymentKeyCard((v) => !v)}
+              bodyClassName="space-y-3"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="font-display text-xl font-semibold text-fg">
-                    Llave de Pago para Clientas
-                  </h3>
-                  <p className="text-xs text-muted-fg">
-                    Las clientas verán un botón para copiar tu llave (Bre-B,
-                    Nequi, Daviplata o llave bancaria) al reservar y en sus
-                    citas.
-                  </p>
-                </div>
+                <p className="text-xs text-muted-fg">
+                  Las clientas verán un botón para copiar tu llave (Bre-B,
+                  Nequi, Daviplata o llave bancaria) al reservar y en sus citas.
+                </p>
                 {(paymentKeyLabel.trim() !==
                   (settings.payment_key_label || "Llave de pago") ||
                   paymentKeyValue.trim() !== (settings.payment_key || "") ||
@@ -3521,7 +3589,7 @@ export function AdminDashboard({
                   />
                 </label>
               </div>
-            </div>
+            </CollapsibleSection>
 
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-surface p-2">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -3587,6 +3655,7 @@ export function AdminDashboard({
                 onNotify={notify}
                 sampleServices={services}
                 settings={settings}
+                expandAllSignal={brandingExpandAll}
               />
             )}
           </div>

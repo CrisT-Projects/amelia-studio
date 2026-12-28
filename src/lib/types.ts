@@ -106,6 +106,8 @@ export interface Promotion {
   updated_at: string;
 }
 
+export type AnnouncementStatus = "sent" | "scheduled" | "cancelled";
+
 export interface Announcement {
   id: string;
   title: string;
@@ -115,6 +117,10 @@ export interface Announcement {
   sent_count: number;
   created_by: string | null;
   created_at: string;
+  status?: AnnouncementStatus;
+  scheduled_for?: string | null;
+  sent_at?: string | null;
+  announcement_kind?: "promo" | "legal";
 }
 
 export interface SiteSettings {

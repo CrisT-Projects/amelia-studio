@@ -2208,7 +2208,7 @@ export async function getPromotionsAndAnnouncementsAction(): Promise<
         .from("announcements")
         .select("*")
         .order("created_at", { ascending: false })
-        .limit(20),
+        .limit(40),
       supabase
         .from("profiles")
         .select("email, birth_date")
@@ -2360,11 +2360,13 @@ export async function sendAnnouncementAction(input: {
   promoId?: string | null;
   targetAudience: "all_clients" | "birthday_month";
   announcementKind?: "promo" | "legal";
+  scheduledFor?: string | null;
 }): Promise<
   | {
       ok: true;
       announcement: Announcement;
       stats: BroadcastEmailResult;
+      scheduled?: boolean;
     }
   | { ok: false; error: string }
 > {
@@ -2381,6 +2383,67 @@ export async function sendAnnouncementAction(input: {
       return {
         ok: false,
         error: "Escribe un título y un mensaje para enviar el aviso.",
+      };
+    }
+
+    const isLegalNotice = input.announcementKind === "legal";
+    const announcementKind: "promo" | "legal" = isLegalNotice
+      ? "legal"
+      : "promo";
+
+    // Optional scheduled future dispatch
+    if (input.scheduledFor && input.scheduledFor.trim()) {
+      const scheduledDate = new Date(input.scheduledFor);
+      if (Number.isNaN(scheduledDate.getTime())) {
+        return {
+          ok: false,
+          error: "La fecha u hora programada no es válida.",
+        };
+      }
+      if (scheduledDate.getTime() <= Date.now() + 60_000) {
+        return {
+          ok: false,
+          error:
+            "Elige una fecha y hora futura (al menos 2 minutos desde ahora) para programar el envío.",
+        };
+      }
+
+      const { data: scheduledRow, error: schedErr } = await supabase
+        .from("announcements")
+        .insert({
+          title: cleanTitle,
+          message: cleanMessage,
+          promo_id: !isLegalNotice && input.promoId ? input.promoId : null,
+          target_audience: input.targetAudience,
+          sent_count: 0,
+          status: "scheduled",
+          scheduled_for: scheduledDate.toISOString(),
+          announcement_kind: announcementKind,
+          created_by: profile.id,
+        })
+        .select("*")
+        .single();
+
+      if (schedErr || !scheduledRow) {
+        if (schedErr?.message?.includes("scheduled_for")) {
+          return {
+            ok: false,
+            error:
+              "Falta ejecutar la migración 0017 en Supabase para habilitar avisos programados.",
+          };
+        }
+        return {
+          ok: false,
+          error: schedErr?.message || "No se pudo programar el aviso.",
+        };
+      }
+
+      revalidatePath("/admin");
+      return {
+        ok: true,
+        announcement: scheduledRow as Announcement,
+        stats: { total: 0, sent: 0, failed: 0 },
+        scheduled: true,
       };
     }
 
@@ -2444,8 +2507,6 @@ export async function sendAnnouncementAction(input: {
         }
       : null;
 
-    const isLegalNotice = input.announcementKind === "legal";
-
     const [stats] = await Promise.all([
       sendPromotionalAnnouncementEmail({
         brandName: settings.brand_name,
@@ -2483,7 +2544,11 @@ export async function sendAnnouncementAction(input: {
       ),
     ]);
 
-    const { data: savedAnnouncement, error: logErr } = await supabase
+    const nowIso = new Date().toISOString();
+    let savedAnnouncement: Announcement | null = null;
+    let logErr: { message: string } | null = null;
+
+    const primaryInsert = await supabase
       .from("announcements")
       .insert({
         title: cleanTitle,
@@ -2491,23 +2556,53 @@ export async function sendAnnouncementAction(input: {
         promo_id: attachedPromo?.id ?? null,
         target_audience: input.targetAudience,
         sent_count: stats.sent,
+        status: "sent",
+        sent_at: nowIso,
+        announcement_kind: announcementKind,
         created_by: profile.id,
       })
       .select("*")
       .single();
 
+    if (
+      primaryInsert.error &&
+      primaryInsert.error.message.includes("announcement_kind")
+    ) {
+      // Fallback if migration 0017 is pending
+      const fallbackInsert = await supabase
+        .from("announcements")
+        .insert({
+          title: cleanTitle,
+          message: cleanMessage,
+          promo_id: attachedPromo?.id ?? null,
+          target_audience: input.targetAudience,
+          sent_count: stats.sent,
+          created_by: profile.id,
+        })
+        .select("*")
+        .single();
+      savedAnnouncement = (fallbackInsert.data as Announcement) ?? null;
+      logErr = fallbackInsert.error;
+    } else {
+      savedAnnouncement = (primaryInsert.data as Announcement) ?? null;
+      logErr = primaryInsert.error;
+    }
+
     if (logErr || !savedAnnouncement) {
       return {
         ok: false,
-        error: logErr?.message || "Se envió el aviso pero no se pudo guardar en el historial.",
+        error:
+          logErr?.message ||
+          "Se envió el aviso pero no se pudo guardar en el historial.",
       };
     }
 
     revalidatePath("/admin");
     return {
       ok: true,
-      announcement: savedAnnouncement as Announcement,
+      announcement: savedAnnouncement,
       stats,
+      scheduled: false,
     };
   } catch (err) {
     return {
@@ -2585,6 +2680,194 @@ export async function updateThemeStudioConfigAction(
         err instanceof Error
           ? err.message
           : "Error guardando el tema modular.",
+    };
+  }
+}
+
+export async function cancelScheduledAnnouncementAction(
+  id: string
+): Promise<
+  { ok: true; announcement: Announcement } | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const { data, error } = await supabase
+      .from("announcements")
+      .update({ status: "cancelled" })
+      .eq("id", id)
+      .eq("status", "scheduled")
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        ok: false,
+        error:
+          error?.message ||
+          "No se pudo cancelar el aviso programado (tal vez ya fue enviado).",
+      };
+    }
+
+    revalidatePath("/admin");
+    return { ok: true, announcement: data as Announcement };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error cancelando aviso programado.",
+    };
+  }
+}
+
+export async function sendScheduledAnnouncementNowAction(
+  id: string
+): Promise<
+  | { ok: true; announcement: Announcement; stats: BroadcastEmailResult }
+  | { ok: false; error: string }
+> {
+  try {
+    const [, settings] = await Promise.all([
+      requireAdmin(),
+      getAdminSiteSettings(),
+    ]);
+    const supabase = await createClient();
+
+    // Claim row atomically so it can't be sent twice
+    const { data: claimed, error: claimErr } = await supabase
+      .from("announcements")
+      .update({ status: "sent", sent_at: new Date().toISOString() })
+      .eq("id", id)
+      .eq("status", "scheduled")
+      .select("*")
+      .single();
+
+    if (claimErr || !claimed) {
+      return {
+        ok: false,
+        error:
+          claimErr?.message ||
+          "Este aviso ya fue enviado o cancelado anteriormente.",
+      };
+    }
+
+    const ann = claimed as Announcement;
+
+    const { data: clientsData, error: clientsErr } = await supabase
+      .from("profiles")
+      .select("email, full_name, birth_date")
+      .eq("role", "client")
+      .neq("email", "");
+
+    if (clientsErr) return { ok: false, error: clientsErr.message };
+
+    const allClients = (clientsData ?? []) as {
+      email: string;
+      full_name: string;
+      birth_date: string | null;
+    }[];
+
+    const currentMonth = new Date().getMonth() + 1;
+    const targetRecipients =
+      ann.target_audience === "birthday_month"
+        ? allClients.filter(
+            (c) =>
+              c.birth_date &&
+              Number(c.birth_date.split("-")[1]) === currentMonth
+          )
+        : allClients;
+
+    let attachedPromo: Promotion | null = null;
+    if (ann.promo_id && ann.announcement_kind !== "legal") {
+      const { data: promoData } = await supabase
+        .from("promotions")
+        .select("*")
+        .eq("id", ann.promo_id)
+        .maybeSingle();
+      if (promoData) attachedPromo = promoData as Promotion;
+    }
+
+    const promoEmailPayload = attachedPromo
+      ? {
+          code: attachedPromo.code,
+          title: attachedPromo.title,
+          discountLabel:
+            attachedPromo.discount_type === "percentage"
+              ? `${Number(attachedPromo.discount_value)}% de descuento`
+              : `${formatCurrency(
+                  Number(attachedPromo.discount_value),
+                  settings.currency_code,
+                  settings.currency_locale
+                )} de descuento`,
+          validUntil: attachedPromo.valid_until,
+        }
+      : null;
+
+    const isLegalNotice = ann.announcement_kind === "legal";
+
+    const [stats] = await Promise.all([
+      sendPromotionalAnnouncementEmail({
+        brandName: settings.brand_name,
+        studioReplyTo: settings.notification_email,
+        title: ann.title,
+        message: ann.message,
+        badgeLabel: isLegalNotice
+          ? "Aviso Importante · Privacidad"
+          : "Promoción Especial",
+        ctaLabel: isLegalNotice
+          ? "Leer Política de Privacidad"
+          : "Agendar mi cita ahora",
+        ctaPath: isLegalNotice ? "/privacidad" : "/reservar",
+        promo: isLegalNotice ? null : promoEmailPayload,
+        recipients: targetRecipients.map((r) => ({
+          email: r.email,
+          full_name: r.full_name || "Clienta",
+        })),
+      }),
+      sendPushToClients(
+        {
+          title: ann.title,
+          body:
+            !isLegalNotice && promoEmailPayload
+              ? `${ann.message} · Código: ${promoEmailPayload.code} (${promoEmailPayload.discountLabel})`
+              : ann.message,
+          url: isLegalNotice ? "/privacidad" : "/reservar?tab=history",
+          tag: `announcement-${ann.id}`,
+        },
+        {
+          birthdayMonth:
+            ann.target_audience === "birthday_month" ? currentMonth : null,
+          supabase,
+        }
+      ),
+    ]);
+
+    const { data: finalRow } = await supabase
+      .from("announcements")
+      .update({ sent_count: stats.sent })
+      .eq("id", ann.id)
+      .select("*")
+      .single();
+
+    revalidatePath("/admin");
+    return {
+      ok: true,
+      announcement: (finalRow as Announcement) ?? {
+        ...ann,
+        sent_count: stats.sent,
+      },
+      stats,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error enviando el aviso programado.",
     };
   }
 }

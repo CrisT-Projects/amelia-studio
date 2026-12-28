@@ -1,10 +1,13 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 import {
   Cake,
+  CalendarClock,
+  Clock,
   Edit3,
   Gift,
+  History,
   Loader2,
   Megaphone,
   Plus,
@@ -14,13 +17,21 @@ import {
   Trash2,
   Users,
   X,
+  XCircle,
 } from "lucide-react";
 import { formatCurrency } from "@/lib/themes";
+import { getLocalTodayISO } from "@/lib/availability";
 import {
+  cancelScheduledAnnouncementAction,
   deletePromotionAction,
   sendAnnouncementAction,
+  sendScheduledAnnouncementNowAction,
   upsertPromotionAction,
 } from "@/app/admin/actions";
+import {
+  CollapsibleSection,
+  ExpandCollapseAllButton,
+} from "@/components/CollapsibleSection";
 import type {
   Announcement,
   DiscountType,
@@ -36,7 +47,26 @@ interface AdminPromotionsPanelProps {
   settings: SiteSettings;
   onPromotionsChange: (next: Promotion[]) => void;
   onAnnouncementCreated: (item: Announcement) => void;
+  onAnnouncementUpdated?: (item: Announcement) => void;
   onNotify: (type: "success" | "error", message: string) => void;
+}
+
+function formatScheduledDateTimeCO(iso: string | null | undefined): string {
+  if (!iso) return "";
+  try {
+    return new Intl.DateTimeFormat("es-CO", {
+      timeZone: "America/Bogota",
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
 }
 
 export function AdminPromotionsPanel({
@@ -47,10 +77,38 @@ export function AdminPromotionsPanel({
   settings,
   onPromotionsChange,
   onAnnouncementCreated,
+  onAnnouncementUpdated,
   onNotify,
 }: AdminPromotionsPanelProps) {
   const [subTab, setSubTab] = useState<"promos" | "announcements">("promos");
   const [isPending, startTransition] = useTransition();
+  const [busyAnnouncementId, setBusyAnnouncementId] = useState<string | null>(
+    null
+  );
+
+  // Collapsible accordion state (clean compact view by default + "Desplegar todo")
+  const [openPromoForm, setOpenPromoForm] = useState(false);
+  const [openPromosList, setOpenPromosList] = useState(false);
+  const [openAnnForm, setOpenAnnForm] = useState(false);
+  const [openScheduledList, setOpenScheduledList] = useState(true);
+  const [openAnnHistory, setOpenAnnHistory] = useState(false);
+
+  const allExpanded =
+    subTab === "promos"
+      ? openPromoForm && openPromosList
+      : openAnnForm && openScheduledList && openAnnHistory;
+
+  function handleToggleAllSections() {
+    const next = !allExpanded;
+    if (subTab === "promos") {
+      setOpenPromoForm(next);
+      setOpenPromosList(next);
+    } else {
+      setOpenAnnForm(next);
+      setOpenScheduledList(next);
+      setOpenAnnHistory(next);
+    }
+  }
 
   // Promo Form State (strings for numeric values so no stuck leading 0!)
   const [editingPromoId, setEditingPromoId] = useState<string | null>(null);
@@ -72,6 +130,26 @@ export function AdminPromotionsPanel({
   const [annPromoId, setAnnPromoId] = useState("");
   const [annTarget, setAnnTarget] = useState<"all_clients" | "birthday_month">(
     "all_clients"
+  );
+  const [annSendMode, setAnnSendMode] = useState<"now" | "schedule">("now");
+  const [annScheduleDate, setAnnScheduleDate] = useState(() =>
+    getLocalTodayISO()
+  );
+  const [annScheduleTime, setAnnScheduleTime] = useState("09:00");
+
+  const scheduledAnnouncements = useMemo(
+    () =>
+      announcements
+        .filter((a) => a.status === "scheduled")
+        .sort((a, b) =>
+          (a.scheduled_for ?? "").localeCompare(b.scheduled_for ?? "")
+        ),
+    [announcements]
+  );
+
+  const pastAnnouncements = useMemo(
+    () => announcements.filter((a) => a.status !== "scheduled"),
+    [announcements]
   );
 
   function loadPrivacyPolicyTemplate() {
@@ -110,6 +188,7 @@ export function AdminPromotionsPanel({
     setValidFrom(p.valid_from ?? "");
     setValidUntil(p.valid_until ?? "");
     setMaxUses(p.max_uses ? String(p.max_uses) : "");
+    setOpenPromoForm(true);
   }
 
   function generateCode() {
@@ -231,6 +310,7 @@ export function AdminPromotionsPanel({
         : `Tenemos una promoción especial activa en ${settings.brand_name}. Usa este código al agendar tu próxima cita en línea.`
     );
     setSubTab("announcements");
+    setOpenAnnForm(true);
   }
 
   function handleSendAnnouncement(e: React.FormEvent) {
@@ -239,12 +319,42 @@ export function AdminPromotionsPanel({
       annTarget === "birthday_month"
         ? `las ${clientStats.birthdayMonthClients} cumpleañera(s) de este mes`
         : `todas tus ${clientStats.totalClients} clienta(s) registradas`;
-    if (
-      !window.confirm(
-        `¿Confirmas enviar este aviso por correo y notificación push a ${audienceLabel}?`
-      )
-    ) {
-      return;
+
+    let scheduledIso: string | null = null;
+    if (annSendMode === "schedule") {
+      if (!annScheduleDate || !annScheduleTime) {
+        onNotify(
+          "error",
+          "Selecciona la fecha y hora para programar el envío."
+        );
+        return;
+      }
+      // Studio timezone is Colombia (America/Bogota, UTC-5 without DST)
+      scheduledIso = `${annScheduleDate}T${annScheduleTime}:00-05:00`;
+      if (new Date(scheduledIso).getTime() <= Date.now() + 60_000) {
+        onNotify(
+          "error",
+          "La fecha y hora programada debe ser al menos 2 minutos en el futuro."
+        );
+        return;
+      }
+      if (
+        !window.confirm(
+          `¿Programar este aviso para el ${formatScheduledDateTimeCO(
+            scheduledIso
+          )} dirigido a ${audienceLabel}?`
+        )
+      ) {
+        return;
+      }
+    } else {
+      if (
+        !window.confirm(
+          `¿Confirmas enviar este aviso ahora por correo y notificación push a ${audienceLabel}?`
+        )
+      ) {
+        return;
+      }
     }
 
     startTransition(async () => {
@@ -254,6 +364,7 @@ export function AdminPromotionsPanel({
         promoId: annKind === "legal" ? null : annPromoId || null,
         targetAudience: annTarget,
         announcementKind: annKind,
+        scheduledFor: scheduledIso,
       });
 
       if (!res.ok) {
@@ -266,11 +377,63 @@ export function AdminPromotionsPanel({
       setAnnMessage("");
       setAnnPromoId("");
       setAnnKind("promo");
-      onNotify(
-        "success",
-        `Aviso enviado a ${res.stats.sent} de ${res.stats.total} clienta(s).`
-      );
+      setAnnSendMode("now");
+      if (res.scheduled) {
+        setOpenScheduledList(true);
+        onNotify(
+          "success",
+          `Aviso programado para el ${formatScheduledDateTimeCO(
+            res.announcement.scheduled_for
+          )}.`
+        );
+      } else {
+        onNotify(
+          "success",
+          `Aviso enviado a ${res.stats.sent} de ${res.stats.total} clienta(s).`
+        );
+      }
     });
+  }
+
+  async function handleCancelScheduled(ann: Announcement) {
+    if (
+      !window.confirm(
+        `¿Cancelar el envío programado de "${ann.title}"? No se enviará a las clientas.`
+      )
+    ) {
+      return;
+    }
+    setBusyAnnouncementId(ann.id);
+    const res = await cancelScheduledAnnouncementAction(ann.id);
+    setBusyAnnouncementId(null);
+    if (!res.ok) {
+      onNotify("error", res.error);
+      return;
+    }
+    onAnnouncementUpdated?.(res.announcement);
+    onNotify("success", `Envío programado "${ann.title}" cancelado.`);
+  }
+
+  async function handleSendScheduledNow(ann: Announcement) {
+    if (
+      !window.confirm(
+        `¿Enviar ahora mismo el aviso programado "${ann.title}" a sus destinatarias?`
+      )
+    ) {
+      return;
+    }
+    setBusyAnnouncementId(ann.id);
+    const res = await sendScheduledAnnouncementNowAction(ann.id);
+    setBusyAnnouncementId(null);
+    if (!res.ok) {
+      onNotify("error", res.error);
+      return;
+    }
+    onAnnouncementUpdated?.(res.announcement);
+    onNotify(
+      "success",
+      `Aviso enviado ahora a ${res.stats.sent} de ${res.stats.total} clienta(s).`
+    );
   }
 
   function formatDiscount(p: Promotion) {
@@ -295,7 +458,7 @@ export function AdminPromotionsPanel({
   }
 
   return (
-    <section className="mt-6 space-y-6 sm:mt-8">
+    <section className="mt-6 space-y-5 sm:mt-8 min-w-0 max-w-full">
       {/* Sub-navigation: Bonos y Promociones vs Avisos a Clientas */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex rounded-2xl border border-accent/25 bg-surface p-1 shadow-xs">
@@ -322,251 +485,275 @@ export function AdminPromotionsPanel({
           >
             <Megaphone className="h-3.5 w-3.5" />
             Avisos ({announcements.length})
+            {scheduledAnnouncements.length > 0 && (
+              <span className="ml-0.5 rounded-full bg-amber-400/90 px-1.5 py-0.2 text-[10px] font-bold text-amber-950">
+                {scheduledAnnouncements.length}
+              </span>
+            )}
           </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-fg">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1">
+          <ExpandCollapseAllButton
+            allExpanded={allExpanded}
+            onToggle={handleToggleAllSections}
+          />
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5">
             <Users className="h-3.5 w-3.5 text-accent" />
             {clientStats.totalClients} clienta(s)
           </span>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-3 py-1 font-medium text-accent">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-3 py-1.5 font-medium text-accent">
             <Cake className="h-3.5 w-3.5" />
-            {clientStats.birthdayMonthClients} cumpleañera(s) este mes
+            {clientStats.birthdayMonthClients} cumpleañera(s)
           </span>
         </div>
       </div>
 
       {subTab === "promos" ? (
-        <div className="grid gap-6 lg:grid-cols-12">
-          {/* Create / Edit Promo Form */}
-          <form
-            onSubmit={handleSavePromo}
-            className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-4 lg:col-span-5 self-start min-w-0"
+        <div className="space-y-4 min-w-0">
+          {/* Collapsible Create / Edit Promo Form */}
+          <CollapsibleSection
+            title={editingPromoId ? "Editar bono" : "Crear bono o promoción"}
+            subtitle="Configura códigos de descuento porcentuales, fijos o de cumpleaños."
+            icon={<Plus className="h-4 w-4" />}
+            open={openPromoForm}
+            onToggle={() => setOpenPromoForm((v) => !v)}
           >
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h2 className="font-display text-2xl font-semibold text-fg">
-                  {editingPromoId ? "Editar bono" : "Crear bono o promoción"}
-                </h2>
-                <p className="text-xs text-muted-fg">
-                  Configura códigos de descuento o el bono de cumpleaños.
-                </p>
-              </div>
+            <form onSubmit={handleSavePromo} className="space-y-4 min-w-0">
               {editingPromoId && (
-                <button
-                  type="button"
-                  onClick={resetPromoForm}
-                  className="rounded-full p-1.5 text-muted-fg hover:bg-surface-muted cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent/10 px-3 py-2 text-xs">
+                  <span className="font-semibold text-accent">
+                    Editando código: {code}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={resetPromoForm}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-fg hover:text-fg cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Cancelar edición
+                  </button>
+                </div>
               )}
-            </div>
 
-            <div>
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <label className="text-xs font-medium text-muted-fg">
-                  Código del bono
-                </label>
-                <button
-                  type="button"
-                  onClick={generateCode}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent hover:underline cursor-pointer"
-                >
-                  <Sparkles className="h-3 w-3" />
-                  Generar
-                </button>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-muted-fg">
+                      Código del bono
+                    </label>
+                    <button
+                      type="button"
+                      onClick={generateCode}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent hover:underline cursor-pointer"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      Generar
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    value={code}
+                    onChange={(e) =>
+                      setCode(
+                        e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, "")
+                      )
+                    }
+                    placeholder="Ej. CUMPLE15"
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2 text-sm font-semibold uppercase tracking-wider text-fg focus:border-accent focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-muted-fg">
+                    Nombre de la promoción
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="Ej. Bono Mes de Cumpleaños"
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                </div>
               </div>
-              <input
-                type="text"
-                required
-                value={code}
-                onChange={(e) =>
-                  setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ""))
-                }
-                placeholder="Ej. CUMPLE15"
-                className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2 text-sm font-semibold uppercase tracking-wider text-fg focus:border-accent focus:outline-none"
-              />
-            </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-fg">
-                Nombre de la promoción
-              </label>
-              <input
-                type="text"
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Ej. Bono Mes de Cumpleaños"
-                className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2 text-sm text-fg focus:border-accent focus:outline-none"
-              />
-            </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-muted-fg">
+                    Tipo
+                  </label>
+                  <select
+                    value={discountType}
+                    onChange={(e) =>
+                      setDiscountType(e.target.value as DiscountType)
+                    }
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  >
+                    <option value="percentage">Porcentaje (%)</option>
+                    <option value="fixed">
+                      Valor fijo ({settings.currency_code})
+                    </option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-muted-fg">
+                    Descuento
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={discountValue}
+                    onChange={(e) =>
+                      setDiscountValue(
+                        e.target.value
+                          .replace(/,/g, ".")
+                          .replace(/[^\d.]/g, "")
+                          .replace(/(\..*)\./g, "$1")
+                      )
+                    }
+                    placeholder={
+                      discountType === "percentage" ? "15" : "10000"
+                    }
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                </div>
+              </div>
 
-            <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-xs font-medium text-muted-fg">
-                  Tipo
-                </label>
-                <select
-                  value={discountType}
-                  onChange={(e) => setDiscountType(e.target.value as DiscountType)}
-                  className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
-                >
-                  <option value="percentage">Porcentaje (%)</option>
-                  <option value="fixed">Valor fijo ({settings.currency_code})</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-muted-fg">
-                  Descuento
+                  Descripción (opcional)
                 </label>
                 <input
                   type="text"
-                  inputMode="decimal"
-                  required
-                  value={discountValue}
-                  onChange={(e) =>
-                    setDiscountValue(
-                      e.target.value
-                        .replace(/,/g, ".")
-                        .replace(/[^\d.]/g, "")
-                        .replace(/(\..*)\./g, "$1")
-                    )
-                  }
-                  placeholder={discountType === "percentage" ? "15" : "10000"}
-                  className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Ej. Válido en todos los servicios de manicura"
+                  className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2 text-sm text-fg focus:border-accent focus:outline-none"
                 />
               </div>
-            </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-fg">
-                Descripción (opcional)
-              </label>
-              <input
-                type="text"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Ej. Válido en todos los servicios de manicura"
-                className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2 text-sm text-fg focus:border-accent focus:outline-none"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-muted-fg">
-                  Válido desde (opcional)
-                </label>
-                <input
-                  type="date"
-                  value={validFrom}
-                  onChange={(e) => setValidFrom(e.target.value)}
-                  className="w-full rounded-xl border border-border bg-bg/50 px-2.5 py-2 text-xs text-fg focus:border-accent focus:outline-none"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted-fg">
+                    Válido desde (opcional)
+                  </label>
+                  <input
+                    type="date"
+                    value={validFrom}
+                    onChange={(e) => setValidFrom(e.target.value)}
+                    className="w-full rounded-xl border border-border bg-bg/50 px-2.5 py-2 text-xs text-fg focus:border-accent focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted-fg">
+                    Válido hasta (opcional)
+                  </label>
+                  <input
+                    type="date"
+                    min={validFrom || undefined}
+                    value={validUntil}
+                    onChange={(e) => setValidUntil(e.target.value)}
+                    className="w-full rounded-xl border border-border bg-bg/50 px-2.5 py-2 text-xs text-fg focus:border-accent focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted-fg">
+                    Límite de usos (vacío = ilimitado)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={maxUses}
+                    onChange={(e) =>
+                      setMaxUses(e.target.value.replace(/[^\d]/g, ""))
+                    }
+                    placeholder="Ej. 50"
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-muted-fg">
-                  Válido hasta (opcional)
-                </label>
-                <input
-                  type="date"
-                  min={validFrom || undefined}
-                  value={validUntil}
-                  onChange={(e) => setValidUntil(e.target.value)}
-                  className="w-full rounded-xl border border-border bg-bg/50 px-2.5 py-2 text-xs text-fg focus:border-accent focus:outline-none"
-                />
-              </div>
-            </div>
 
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-muted-fg">
-                Límite de usos (vacío = ilimitado)
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={maxUses}
-                onChange={(e) => setMaxUses(e.target.value.replace(/[^\d]/g, ""))}
-                placeholder="Ej. 50"
-                className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
-              />
-            </div>
-
-            <div className="space-y-2 rounded-2xl border border-border/80 bg-bg/40 p-3 text-xs">
-              <label className="flex items-start gap-2 text-fg cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isBirthdayPromo}
-                  onChange={(e) => setIsBirthdayPromo(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-border accent-accent"
-                />
-                <span>
-                  <strong className="font-semibold">
-                    Usar como bono de mes de cumpleaños
-                  </strong>
-                  <span className="block text-[11px] text-muted-fg">
-                    Se entregará automáticamente a clientas en su mes de
-                    cumpleaños.
+              <div className="space-y-2 rounded-2xl border border-border/80 bg-bg/40 p-3 text-xs">
+                <label className="flex items-start gap-2 text-fg cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isBirthdayPromo}
+                    onChange={(e) => setIsBirthdayPromo(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-border accent-accent"
+                  />
+                  <span>
+                    <strong className="font-semibold">
+                      Usar como bono de mes de cumpleaños
+                    </strong>
+                    <span className="block text-[11px] text-muted-fg">
+                      Se entregará automáticamente a clientas en su mes de
+                      cumpleaños.
+                    </span>
                   </span>
-                </span>
-              </label>
+                </label>
 
-              <label className="flex items-center gap-2 border-t border-border/60 pt-2 text-fg cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isActive}
-                  onChange={(e) => setIsActive(e.target.checked)}
-                  className="h-4 w-4 rounded border-border accent-accent"
-                />
-                <span>Bono activo para redimir</span>
-              </label>
-            </div>
+                <label className="flex items-center gap-2 border-t border-border/60 pt-2 text-fg cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isActive}
+                    onChange={(e) => setIsActive(e.target.checked)}
+                    className="h-4 w-4 rounded border-border accent-accent"
+                  />
+                  <span>Bono activo para redimir</span>
+                </label>
+              </div>
 
-            {isPromoDirty ? (
-              <button
-                type="submit"
-                disabled={isPending}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
-              >
-                {isPending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Plus className="h-4 w-4" />
-                )}
-                {editingPromoId ? "Guardar cambios del bono" : "Guardar bono"}
-              </button>
-            ) : (
-              <p className="rounded-xl border border-dashed border-border py-2.5 text-center text-[11px] text-muted-fg">
-                {editingPromoId
-                  ? "Sin cambios pendientes en este bono"
-                  : "Completa código, nombre y valor para guardar"}
-              </p>
-            )}
-          </form>
+              {isPromoDirty ? (
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 py-3 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  {isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Plus className="h-4 w-4" />
+                  )}
+                  {editingPromoId ? "Guardar cambios del bono" : "Guardar bono"}
+                </button>
+              ) : (
+                <p className="rounded-xl border border-dashed border-border py-2.5 text-center text-[11px] text-muted-fg">
+                  {editingPromoId
+                    ? "Sin cambios pendientes en este bono"
+                    : "Completa código, nombre y valor para guardar"}
+                </p>
+              )}
+            </form>
+          </CollapsibleSection>
 
-          {/* Configured Promotions List */}
-          <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs lg:col-span-7 min-w-0">
-            <h3 className="font-display text-2xl font-semibold text-fg">
-              Bonos y promociones configuradas ({promotions.length})
-            </h3>
+          {/* Collapsible Configured Promotions List */}
+          <CollapsibleSection
+            title={`Bonos y promociones configuradas (${promotions.length})`}
+            subtitle={`${activePromotions.length} activo(s) disponibles para redimir`}
+            icon={<Tag className="h-4 w-4" />}
+            open={openPromosList}
+            onToggle={() => setOpenPromosList((v) => !v)}
+          >
             {promotions.length === 0 ? (
-              <p className="mt-4 text-sm text-muted-fg">
-                Aún no tienes bonos creados. Crea el primero (por ejemplo, tu
-                bono de cumpleaños) y envíalo a tus clientas.
+              <p className="text-sm text-muted-fg">
+                Aún no tienes bonos creados. Despliega “Crear bono o promoción”
+                para agregar el primero.
               </p>
             ) : (
-              <div className="mt-4 space-y-3">
+              <div className="space-y-3 min-w-0">
                 {promotions.map((p) => (
                   <div
                     key={p.id}
-                    className={`rounded-2xl border border-border bg-bg/35 p-4 space-y-2.5 ${
+                    className={`min-w-0 rounded-2xl border border-border bg-bg/35 p-4 space-y-2.5 ${
                       !p.is_active ? "opacity-60" : ""
                     }`}
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
+                      <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/12 px-2.5 py-0.5 text-xs font-bold tracking-wider text-accent">
                             <Tag className="h-3 w-3" />
@@ -606,7 +793,7 @@ export function AdminPromotionsPanel({
                         <button
                           type="button"
                           onClick={() => quickSendPromoAsAnnouncement(p)}
-                          title="Enviar promoción por correo"
+                          title="Enviar o programar aviso con este bono"
                           className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1.5 text-[11px] font-semibold text-accent hover:bg-accent hover:text-accent-fg transition cursor-pointer"
                         >
                           <Send className="h-3 w-3" />
@@ -634,180 +821,354 @@ export function AdminPromotionsPanel({
                 ))}
               </div>
             )}
-          </div>
+          </CollapsibleSection>
         </div>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-12">
-          {/* Compose & Broadcast Announcement */}
-          <form
-            onSubmit={handleSendAnnouncement}
-            className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs space-y-4 lg:col-span-6 self-start min-w-0"
+        <div className="space-y-4 min-w-0">
+          {/* Collapsible Compose & Broadcast / Schedule Announcement */}
+          <CollapsibleSection
+            title="Crear, enviar o programar aviso"
+            subtitle="Envía promociones o avisos informativos al instante o programa fecha y hora."
+            icon={<Megaphone className="h-4 w-4" />}
+            open={openAnnForm}
+            onToggle={() => setOpenAnnForm((v) => !v)}
           >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h2 className="font-display text-2xl font-semibold text-fg">
-                  Enviar aviso a clientas
-                </h2>
+            <form
+              onSubmit={handleSendAnnouncement}
+              className="space-y-4 min-w-0"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs text-muted-fg">
-                  Envía promociones, bonos o avisos informativos (como
-                  actualizaciones de privacidad) por correo y notificación push.
+                  Se envía por correo electrónico y notificación push a las
+                  clientas elegidas.
                 </p>
-              </div>
-              <button
-                type="button"
-                onClick={loadPrivacyPolicyTemplate}
-                className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-3 py-1.5 text-[11px] font-semibold text-accent hover:bg-accent hover:text-accent-fg transition cursor-pointer"
-              >
-                <Sparkles className="h-3 w-3" />
-                Plantilla: Política de Privacidad
-              </button>
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-muted-fg">
-                Tipo de aviso
-              </label>
-              <div className="grid grid-cols-2 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
                 <button
                   type="button"
-                  onClick={() => setAnnKind("promo")}
-                  className={`rounded-lg py-2 transition cursor-pointer ${
-                    annKind === "promo"
-                      ? "bg-primary text-primary-fg shadow-xs"
-                      : "text-muted-fg hover:text-fg"
-                  }`}
+                  onClick={loadPrivacyPolicyTemplate}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-3 py-1.5 text-[11px] font-semibold text-accent hover:bg-accent hover:text-accent-fg transition cursor-pointer"
                 >
-                  Promoción / Bono
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAnnKind("legal");
-                    setAnnPromoId("");
-                  }}
-                  className={`rounded-lg py-2 transition cursor-pointer ${
-                    annKind === "legal"
-                      ? "bg-primary text-primary-fg shadow-xs"
-                      : "text-muted-fg hover:text-fg"
-                  }`}
-                >
-                  Informativo / Privacidad
+                  <Sparkles className="h-3 w-3" />
+                  Plantilla: Política de Privacidad
                 </button>
               </div>
-            </div>
 
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-muted-fg">
-                Destinatarias
-              </label>
-              <div className="grid grid-cols-2 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
-                <button
-                  type="button"
-                  onClick={() => setAnnTarget("all_clients")}
-                  className={`rounded-lg py-2 transition cursor-pointer ${
-                    annTarget === "all_clients"
-                      ? "bg-accent text-accent-fg shadow-xs"
-                      : "text-muted-fg hover:text-fg"
-                  }`}
-                >
-                  Todas ({clientStats.totalClients})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAnnTarget("birthday_month")}
-                  className={`rounded-lg py-2 transition cursor-pointer ${
-                    annTarget === "birthday_month"
-                      ? "bg-accent text-accent-fg shadow-xs"
-                      : "text-muted-fg hover:text-fg"
-                  }`}
-                >
-                  Cumpleañeras ({clientStats.birthdayMonthClients})
-                </button>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-muted-fg">
+                    Tipo de aviso
+                  </label>
+                  <div className="grid grid-cols-2 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setAnnKind("promo")}
+                      className={`rounded-lg py-2 transition cursor-pointer ${
+                        annKind === "promo"
+                          ? "bg-primary text-primary-fg shadow-xs"
+                          : "text-muted-fg hover:text-fg"
+                      }`}
+                    >
+                      Promoción / Bono
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAnnKind("legal");
+                        setAnnPromoId("");
+                      }}
+                      className={`rounded-lg py-2 transition cursor-pointer ${
+                        annKind === "legal"
+                          ? "bg-primary text-primary-fg shadow-xs"
+                          : "text-muted-fg hover:text-fg"
+                      }`}
+                    >
+                      Informativo
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-muted-fg">
+                    Destinatarias
+                  </label>
+                  <div className="grid grid-cols-2 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setAnnTarget("all_clients")}
+                      className={`rounded-lg py-2 transition cursor-pointer ${
+                        annTarget === "all_clients"
+                          ? "bg-accent text-accent-fg shadow-xs"
+                          : "text-muted-fg hover:text-fg"
+                      }`}
+                    >
+                      Todas ({clientStats.totalClients})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAnnTarget("birthday_month")}
+                      className={`rounded-lg py-2 transition cursor-pointer ${
+                        annTarget === "birthday_month"
+                          ? "bg-accent text-accent-fg shadow-xs"
+                          : "text-muted-fg hover:text-fg"
+                      }`}
+                    >
+                      Cumple ({clientStats.birthdayMonthClients})
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
 
-            {annKind === "promo" && (
+              {annKind === "promo" && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-muted-fg">
+                    Adjuntar bono / código activo (opcional)
+                  </label>
+                  <select
+                    value={annPromoId}
+                    onChange={(e) => setAnnPromoId(e.target.value)}
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  >
+                    <option value="">Sin código adjunto (solo aviso)</option>
+                    {activePromotions.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.code} — {p.title} ({formatDiscount(p)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="mb-1 block text-xs font-medium text-muted-fg">
-                  Adjuntar bono / código activo (opcional)
+                  Título / Asunto del aviso
                 </label>
-                <select
-                  value={annPromoId}
-                  onChange={(e) => setAnnPromoId(e.target.value)}
-                  className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
-                >
-                  <option value="">Sin código adjunto (solo aviso)</option>
-                  {activePromotions.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.code} — {p.title} ({formatDiscount(p)})
-                    </option>
-                  ))}
-                </select>
+                <input
+                  type="text"
+                  required
+                  value={annTitle}
+                  onChange={(e) => setAnnTitle(e.target.value)}
+                  placeholder="Ej. ¡Promoción especial de esta semana!"
+                  className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
+                />
               </div>
-            )}
 
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-fg">
-                Título / Asunto del aviso
-              </label>
-              <input
-                type="text"
-                required
-                value={annTitle}
-                onChange={(e) => setAnnTitle(e.target.value)}
-                placeholder="Ej. ¡Promoción especial de esta semana!"
-                className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
-              />
-            </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-fg">
+                  Mensaje para tus clientas
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  value={annMessage}
+                  onChange={(e) => setAnnMessage(e.target.value)}
+                  placeholder="Cuéntales sobre tu promoción, descuento o novedad..."
+                  className="w-full rounded-xl border border-border bg-bg/50 p-3 text-sm text-fg focus:border-accent focus:outline-none"
+                />
+              </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-fg">
-                Mensaje para tus clientas
-              </label>
-              <textarea
-                rows={4}
-                required
-                value={annMessage}
-                onChange={(e) => setAnnMessage(e.target.value)}
-                placeholder="Cuéntales sobre tu promoción, descuento o novedad..."
-                className="w-full rounded-xl border border-border bg-bg/50 p-3 text-sm text-fg focus:border-accent focus:outline-none"
-              />
-            </div>
+              {/* Send Now vs Schedule Future Date/Time */}
+              <div className="rounded-2xl border border-border bg-bg/40 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-fg">
+                    <CalendarClock className="h-4 w-4 text-accent" />
+                    Momento del envío
+                  </span>
+                  <div className="grid grid-cols-2 rounded-xl border border-accent/25 bg-surface p-0.5 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setAnnSendMode("now")}
+                      className={`rounded-lg px-3 py-1.5 transition cursor-pointer ${
+                        annSendMode === "now"
+                          ? "bg-primary text-primary-fg shadow-2xs"
+                          : "text-muted-fg hover:text-fg"
+                      }`}
+                    >
+                      Enviar ahora
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAnnSendMode("schedule")}
+                      className={`rounded-lg px-3 py-1.5 transition cursor-pointer ${
+                        annSendMode === "schedule"
+                          ? "bg-accent text-accent-fg shadow-2xs"
+                          : "text-muted-fg hover:text-fg"
+                      }`}
+                    >
+                      Programar
+                    </button>
+                  </div>
+                </div>
 
-            <button
-              type="submit"
-              disabled={isPending}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-xs font-semibold text-primary-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
-            >
-              {isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Send className="h-4 w-4" />
-              )}
-              Enviar aviso por correo
-            </button>
-          </form>
+                {annSendMode === "schedule" && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-1">
+                    <label className="space-y-1 text-xs">
+                      <span className="font-medium text-muted-fg">
+                        Fecha de envío
+                      </span>
+                      <input
+                        type="date"
+                        required
+                        min={getLocalTodayISO()}
+                        value={annScheduleDate}
+                        onChange={(e) => setAnnScheduleDate(e.target.value)}
+                        className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                      />
+                    </label>
+                    <label className="space-y-1 text-xs">
+                      <span className="font-medium text-muted-fg">
+                        Hora (hora Colombia)
+                      </span>
+                      <input
+                        type="time"
+                        required
+                        value={annScheduleTime}
+                        onChange={(e) => setAnnScheduleTime(e.target.value)}
+                        className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                      />
+                    </label>
+                    <p className="sm:col-span-2 text-[11px] text-muted-fg">
+                      El sistema revisa y despacha avisos programados
+                      automáticamente cada 30 minutos (también puedes enviarlo o
+                      cancelarlo manualmente antes).
+                    </p>
+                  </div>
+                )}
+              </div>
 
-          {/* Sent Announcements History */}
-          <div className="rounded-3xl border border-border bg-surface p-5 sm:p-6 shadow-xs lg:col-span-6 min-w-0">
-            <h3 className="font-display text-2xl font-semibold text-fg">
-              Historial de avisos enviados ({announcements.length})
-            </h3>
-            {announcements.length === 0 ? (
-              <p className="mt-4 text-sm text-muted-fg">
-                Todavía no has enviado avisos promocionales.
+              <button
+                type="submit"
+                disabled={isPending}
+                className={`flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-xs font-semibold shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer ${
+                  annSendMode === "schedule"
+                    ? "bg-accent text-accent-fg"
+                    : "bg-primary text-primary-fg"
+                }`}
+              >
+                {isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : annSendMode === "schedule" ? (
+                  <CalendarClock className="h-4 w-4" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+                {annSendMode === "schedule"
+                  ? "Programar envío del aviso"
+                  : "Enviar aviso ahora"}
+              </button>
+            </form>
+          </CollapsibleSection>
+
+          {/* Collapsible Scheduled Announcements Queue */}
+          <CollapsibleSection
+            title={`Avisos programados (${scheduledAnnouncements.length})`}
+            subtitle={
+              scheduledAnnouncements.length > 0
+                ? "Se enviarán automáticamente en la fecha y hora elegidas."
+                : "No tienes avisos programados pendientes."
+            }
+            icon={<CalendarClock className="h-4 w-4" />}
+            badge={
+              scheduledAnnouncements.length > 0 ? (
+                <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                  Pendientes
+                </span>
+              ) : undefined
+            }
+            open={openScheduledList}
+            onToggle={() => setOpenScheduledList((v) => !v)}
+          >
+            {scheduledAnnouncements.length === 0 ? (
+              <p className="text-xs text-muted-fg">
+                Cuando programes un aviso con fecha y hora futura aparecerá aquí
+                para que puedas revisarlo, enviarlo antes o cancelarlo.
               </p>
             ) : (
-              <div className="mt-4 divide-y divide-border/70">
-                {announcements.map((a) => (
-                  <div key={a.id} className="py-3 space-y-1">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-sm font-semibold text-fg break-words">
+              <div className="space-y-3 min-w-0">
+                {scheduledAnnouncements.map((a) => (
+                  <div
+                    key={a.id}
+                    className="min-w-0 rounded-2xl border border-amber-300/80 bg-amber-50/45 p-3.5 sm:p-4 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-400 bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-950">
+                            <Clock className="h-3 w-3" />
+                            {formatScheduledDateTimeCO(a.scheduled_for)}
+                          </span>
+                          <span className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-muted-fg border border-border">
+                            {a.target_audience === "birthday_month"
+                              ? "🎂 Cumpleañeras"
+                              : "👥 Todas"}
+                          </span>
+                        </div>
+                        <p className="text-sm font-semibold text-fg break-words">
+                          {a.title}
+                        </p>
+                        <p className="text-xs text-muted-fg line-clamp-2 break-words">
+                          {a.message}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busyAnnouncementId === a.id}
+                          onClick={() => handleSendScheduledNow(a)}
+                          className="inline-flex items-center gap-1 rounded-xl bg-accent px-2.5 py-1.5 text-[11px] font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                        >
+                          {busyAnnouncementId === a.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Send className="h-3 w-3" />
+                          )}
+                          Enviar ahora
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAnnouncementId === a.id}
+                          onClick={() => handleCancelScheduled(a)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-900 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                        >
+                          <XCircle className="h-3 w-3" />
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CollapsibleSection>
+
+          {/* Collapsible Sent Announcements History */}
+          <CollapsibleSection
+            title={`Historial de avisos (${pastAnnouncements.length})`}
+            subtitle="Registro de avisos enviados o cancelados."
+            icon={<History className="h-4 w-4" />}
+            open={openAnnHistory}
+            onToggle={() => setOpenAnnHistory((v) => !v)}
+          >
+            {pastAnnouncements.length === 0 ? (
+              <p className="text-sm text-muted-fg">
+                Todavía no hay avisos enviados en el historial.
+              </p>
+            ) : (
+              <div className="divide-y divide-border/70 min-w-0">
+                {pastAnnouncements.map((a) => (
+                  <div key={a.id} className="py-3 space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <p className="text-sm font-semibold text-fg break-words min-w-0">
                         {a.title}
                       </p>
-                      <span className="rounded-full bg-accent/12 px-2.5 py-0.5 text-[10px] font-semibold text-accent">
-                        {a.sent_count} enviada(s)
-                      </span>
+                      {a.status === "cancelled" ? (
+                        <span className="shrink-0 rounded-full border border-rose-300 bg-rose-50 px-2.5 py-0.5 text-[10px] font-semibold text-rose-800">
+                          Cancelado
+                        </span>
+                      ) : (
+                        <span className="shrink-0 rounded-full bg-accent/12 px-2.5 py-0.5 text-[10px] font-semibold text-accent">
+                          {a.sent_count} enviada(s)
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-muted-fg line-clamp-2 break-words">
                       {a.message}
@@ -816,13 +1177,16 @@ export function AdminPromotionsPanel({
                       {a.target_audience === "birthday_month"
                         ? "🎂 Cumpleañeras del mes"
                         : "👥 Todas las clientas"}{" "}
-                      · {new Date(a.created_at).toLocaleDateString("es-CO")}
+                      ·{" "}
+                      {new Date(
+                        a.sent_at || a.created_at
+                      ).toLocaleDateString("es-CO")}
                     </p>
                   </div>
                 ))}
               </div>
             )}
-          </div>
+          </CollapsibleSection>
         </div>
       )}
     </section>
