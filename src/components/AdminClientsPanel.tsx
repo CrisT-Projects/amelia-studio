@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useTransition } from "react";
 import {
+  AlertTriangle,
   Award,
   BellRing,
   Cake,
@@ -15,6 +16,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Trash2,
   UserPlus,
   Users,
   X,
@@ -23,6 +25,7 @@ import { formatCurrency } from "@/lib/themes";
 import { formatDateSpanish } from "@/lib/availability";
 import {
   adminCreateClientAction,
+  adminDeleteClientAction,
   adminUpdateClientProfileAction,
 } from "@/app/admin/actions";
 import {
@@ -113,6 +116,9 @@ export function AdminClientsPanel({
   const [formNotes, setFormNotes] = useState("");
   const [formStampAdj, setFormStampAdj] = useState<number>(0);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [deletingClient, setDeletingClient] =
+    useState<ClientDirectoryEntry | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
   const currentMonth = new Date().getMonth() + 1;
@@ -191,6 +197,32 @@ export function AdminClientsPanel({
         `Clienta "${formName.trim()}" añadida al directorio.`
       );
       closeModals();
+      onRefresh();
+    });
+  }
+
+  function handleConfirmDeleteClient() {
+    if (!deletingClient) return;
+    setDeleteError(null);
+    const target = deletingClient;
+
+    startTransition(async () => {
+      const res = await adminDeleteClientAction({
+        id: target.id,
+        isManual: target.isManual,
+      });
+
+      if (!res.ok) {
+        setDeleteError(res.error);
+        return;
+      }
+
+      setDeletingClient(null);
+      setDeleteError(null);
+      onNotify?.(
+        "success",
+        `Clienta "${target.full_name}" eliminada del directorio.`
+      );
       onRefresh();
     });
   }
@@ -481,7 +513,7 @@ export function AdminClientsPanel({
                       </div>
                     </div>
 
-                    {/* Top-right Quick Actions: Edit Profile Pencil + Quick Book (+) */}
+                    {/* Top-right Quick Actions: Edit Profile Pencil + Delete Trash + Quick Book (+) */}
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
@@ -491,6 +523,18 @@ export function AdminClientsPanel({
                         className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-bg/70 text-muted-fg transition hover:border-accent hover:bg-accent/10 hover:text-accent cursor-pointer"
                       >
                         <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeletingClient(client);
+                        }}
+                        title={`Eliminar a ${client.full_name}`}
+                        aria-label={`Eliminar a ${client.full_name}`}
+                        className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-bg/70 text-muted-fg transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
@@ -759,6 +803,130 @@ export function AdminClientsPanel({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Client Confirmation Modal */}
+      {deletingClient && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4 backdrop-blur-xs"
+          onClick={() => {
+            if (!isPending) {
+              setDeletingClient(null);
+              setDeleteError(null);
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-rose-300/80 bg-surface p-5 sm:p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-100 text-rose-700">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-rose-700">
+                    Confirmar eliminación
+                  </p>
+                  <h3 className="font-display text-2xl font-semibold text-fg leading-tight">
+                    ¿Eliminar clienta?
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={() => {
+                  setDeletingClient(null);
+                  setDeleteError(null);
+                }}
+                className="rounded-full p-2 text-muted-fg hover:bg-surface-muted cursor-pointer disabled:opacity-40"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-border bg-bg/50 p-3.5 space-y-1 text-xs">
+              <p className="text-sm font-semibold text-fg break-words">
+                {deletingClient.full_name}
+              </p>
+              {deletingClient.email && (
+                <p className="text-muted-fg break-all">
+                  {deletingClient.email}
+                </p>
+              )}
+              {deletingClient.phone && (
+                <p className="text-muted-fg">{deletingClient.phone}</p>
+              )}
+              <p className="pt-1 text-[11px] text-muted-fg">
+                Tipo:{" "}
+                <strong className="text-fg">
+                  {deletingClient.isManual
+                    ? "Clienta añadida manualmente"
+                    : "Clienta registrada"}
+                </strong>
+              </p>
+            </div>
+
+            {!deletingClient.isManual && deletingClient.totalAppointments > 0 ? (
+              <div className="rounded-2xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-950 leading-relaxed">
+                <strong>Atención:</strong> Esta clienta tiene{" "}
+                <strong>
+                  {deletingClient.totalAppointments}{" "}
+                  {deletingClient.totalAppointments === 1 ? "cita" : "citas"}
+                </strong>{" "}
+                registradas
+                {deletingClient.upcomingAppointments > 0
+                  ? ` (${deletingClient.upcomingAppointments} próxima${
+                      deletingClient.upcomingAppointments === 1 ? "" : "s"
+                    })`
+                  : ""}
+                . Si confirmas, también se eliminarán sus citas asociadas y sus
+                sellos de fidelidad. Esta acción no se puede deshacer.
+              </div>
+            ) : (
+              <p className="text-xs text-muted-fg leading-relaxed">
+                ¿Realmente deseas eliminar a{" "}
+                <strong className="text-fg">{deletingClient.full_name}</strong>{" "}
+                del directorio? Esta acción no se puede deshacer.
+              </p>
+            )}
+
+            {deleteError && (
+              <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+                {deleteError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={() => {
+                  setDeletingClient(null);
+                  setDeleteError(null);
+                }}
+                className="rounded-xl border border-border px-4 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer disabled:opacity-40"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={handleConfirmDeleteClient}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+              >
+                {isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                Sí, eliminar clienta
+              </button>
+            </div>
           </div>
         </div>
       )}
