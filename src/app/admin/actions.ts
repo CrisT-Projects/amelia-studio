@@ -3410,3 +3410,69 @@ export async function sendTestEmailAction(input: {
     };
   }
 }
+
+export async function adminDeleteClientAction(input: {
+  id: string;
+  isManual?: boolean;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    if (!input.id) {
+      return { ok: false, error: "Identificador de clienta inválido." };
+    }
+
+    // For manual clients, direct delete works even before migration 0020
+    if (input.isManual) {
+      const { error: manualErr } = await supabase
+        .from("manual_clients")
+        .delete()
+        .eq("id", input.id);
+
+      if (manualErr) {
+        return {
+          ok: false,
+          error: manualErr.message || "No se pudo eliminar la clienta manual.",
+        };
+      }
+
+      revalidatePath("/admin");
+      return { ok: true };
+    }
+
+    // For registered clients, use atomic SECURITY DEFINER RPC (safe across public & dev)
+    const { data, error } = await supabase.rpc("admin_delete_client", {
+      p_client_id: input.id,
+      p_is_manual: false,
+    });
+
+    if (error) {
+      if (error.message.includes("admin_delete_client")) {
+        return {
+          ok: false,
+          error:
+            "Falta ejecutar la migración 0020 en Supabase para eliminar clientas registradas.",
+        };
+      }
+      return { ok: false, error: error.message };
+    }
+
+    if (!data) {
+      return {
+        ok: false,
+        error: "No se encontró la clienta o ya había sido eliminada.",
+      };
+    }
+
+    revalidatePath("/admin");
+    revalidatePath("/reservar");
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : "Error eliminando la clienta.",
+    };
+  }
+}
