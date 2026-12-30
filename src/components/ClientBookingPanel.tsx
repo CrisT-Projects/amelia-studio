@@ -13,6 +13,7 @@ import {
   Clock,
   Copy,
   Edit3,
+  FileText,
   Gift,
   History,
   Loader2,
@@ -1179,6 +1180,13 @@ export function ClientBookingPanel({
               <User className="h-3.5 w-3.5 text-accent" />
               Mi perfil
             </button>
+            <Link
+              href="/privacidad"
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted-fg hover:border-accent hover:text-accent transition"
+            >
+              <FileText className="h-3.5 w-3.5 text-accent" />
+              Privacidad
+            </Link>
             <div className="text-right">
               <p className="text-sm font-medium text-fg leading-tight">
                 {clientName || "Clienta"}
@@ -1237,6 +1245,14 @@ export function ClientBookingPanel({
                   <User className="h-3.5 w-3.5 text-accent" />
                   Editar mi perfil
                 </button>
+                <Link
+                  href="/privacidad"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-fg hover:bg-accent/10 hover:text-accent"
+                >
+                  <FileText className="h-3.5 w-3.5 text-accent" />
+                  Política de privacidad
+                </Link>
                 {!clientBirthDate && !isAdminUser && (
                   <button
                     type="button"
@@ -1545,36 +1561,41 @@ export function ClientBookingPanel({
                 </section>
               )}
 
-              {/* Recent Requested Services Quick-Repeat Section */}
+              {/* Recent Requested Services Quick-Repeat Section (Horizontal Scroll) */}
               {recentSelections.length > 0 && (
-                <section className="rounded-3xl border border-accent/30 bg-surface p-4 sm:p-5 shadow-xs space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
+                <section className="min-w-0 max-w-full overflow-hidden rounded-3xl border border-accent/30 bg-surface p-4 sm:p-5 shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
-                        <RotateCcw className="h-3.5 w-3.5" />
+                        <RotateCcw className="h-3.5 w-3.5 shrink-0" />
                         Tus últimos servicios solicitados
                       </span>
                       <p className="text-xs text-muted-fg mt-0.5">
                         Vuelve a reservar tu misma selección en un toque.
                       </p>
                     </div>
+                    {recentSelections.length > 1 && (
+                      <span className="inline-flex items-center rounded-full border border-accent/25 bg-accent/8 px-2.5 py-0.5 text-[10px] font-medium text-accent shrink-0">
+                        Desliza →
+                      </span>
+                    )}
                   </div>
 
-                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory -mx-1 px-1">
                     {recentSelections.map((sel) => (
                       <div
                         key={sel.key}
-                        className="flex flex-col justify-between gap-3 rounded-2xl border border-border bg-bg/40 p-3.5 transition hover:border-accent/60"
+                        className="flex w-[250px] sm:w-[270px] shrink-0 snap-start flex-col justify-between gap-3 rounded-2xl border border-border bg-bg/40 p-3.5 transition hover:border-accent/60"
                       >
-                        <div className="space-y-1">
+                        <div className="space-y-1 min-w-0">
                           <p className="text-[10px] font-medium uppercase tracking-wider text-muted-fg">
                             Última vez · {sel.lastDate}
                           </p>
-                          <p className="text-xs font-semibold text-fg leading-snug">
+                          <p className="text-xs font-semibold text-fg leading-snug break-words">
                             {sel.title}
                           </p>
                           {sel.addonItems.length > 0 && (
-                            <p className="text-[11px] text-muted-fg leading-snug">
+                            <p className="text-[11px] text-muted-fg leading-snug break-words">
                               +{" "}
                               {sel.addonItems
                                 .map((a) =>

@@ -131,25 +131,27 @@ export function AdminLoyaltyPanel({
     <div className="space-y-4 min-w-0 max-w-full">
       {/* Header */}
       <div className="min-w-0 max-w-full overflow-hidden rounded-3xl border border-border bg-surface p-4 sm:p-6 shadow-xs">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1 min-w-0 flex-1">
-            <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.2em] text-accent">
-              <Sparkles className="h-3.5 w-3.5" />
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="space-y-1.5 min-w-0 sm:flex-1">
+            <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-accent leading-snug">
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
               Solo editable por la administradora
             </p>
-            <h2 className="font-display text-2xl sm:text-3xl font-semibold text-fg">
+            <h2 className="font-display text-2xl sm:text-3xl font-semibold text-fg leading-tight">
               Club AMELIA · Cumpleaños y Tarjeta de Sellos
             </h2>
-            <p className="text-xs sm:text-sm text-muted-fg max-w-2xl">
+            <p className="text-xs sm:text-sm text-muted-fg max-w-2xl leading-relaxed">
               Por defecto ambos programas inician desactivados para que puedas
               personalizar porcentajes, rangos de tiempo y premios antes de
               publicarlos a tus clientas.
             </p>
           </div>
-          <ExpandCollapseAllButton
-            allExpanded={allExpanded}
-            onToggle={handleToggleAll}
-          />
+          <div className="shrink-0 self-start">
+            <ExpandCollapseAllButton
+              allExpanded={allExpanded}
+              onToggle={handleToggleAll}
+            />
+          </div>
         </div>
       </div>
 

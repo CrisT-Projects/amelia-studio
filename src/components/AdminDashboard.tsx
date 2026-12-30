@@ -1443,24 +1443,46 @@ export function AdminDashboard({
     ADMIN_TABS.find((t) => t.id === activeTab) ?? ADMIN_TABS[0];
   const ActiveTabIcon = activeTabMeta.icon;
 
-  function renderInlineServiceEditor(existingService?: Service) {
+  function renderInlineServiceEditor(existingService?: Service, isModal = false) {
     return (
       <form
         onSubmit={(e) => handleSaveService(e, existingService)}
-        className="rounded-2xl border-2 border-accent bg-surface p-4 shadow-md space-y-3"
+        className={
+          isModal
+            ? "space-y-4"
+            : "rounded-2xl border-2 border-accent bg-surface p-4 shadow-md space-y-3"
+        }
       >
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-xs font-semibold uppercase tracking-wider text-accent">
-            {existingService
-              ? "Editando servicio"
-              : svcCategory === "main"
-              ? "Nuevo servicio principal"
-              : "Nuevo adicional / diseño"}
-          </p>
+        <div
+          className={`flex items-center justify-between gap-2 ${
+            isModal ? "border-b border-border/70 pb-3" : ""
+          }`}
+        >
+          <div>
+            {isModal && (
+              <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
+                Catálogo de servicios
+              </p>
+            )}
+            <p
+              className={
+                isModal
+                  ? "font-display text-2xl font-semibold text-fg"
+                  : "text-xs font-semibold uppercase tracking-wider text-accent"
+              }
+            >
+              {existingService
+                ? "Editando servicio"
+                : svcCategory === "main"
+                ? "Nuevo servicio principal"
+                : "Nuevo adicional / diseño"}
+            </p>
+          </div>
           <button
             type="button"
             onClick={cancelServiceEditor}
-            className="rounded-full p-1 text-muted-fg hover:bg-surface-muted cursor-pointer"
+            aria-label="Cerrar"
+            className="rounded-full p-1.5 text-muted-fg hover:bg-surface-muted hover:text-fg cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -2305,9 +2327,9 @@ export function AdminDashboard({
 
         {/* ==================== TAB 2: SERVICES INLINE CRUD ==================== */}
         {activeTab === "services" && (
-          <section className="mt-6 space-y-6 sm:mt-8">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
+          <section className="mt-6 space-y-6 sm:mt-8 min-w-0 max-w-full">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 sm:flex-1">
                 <h2 className="font-display text-2xl font-semibold text-fg">
                   Catálogo de Servicios
                 </h2>
@@ -2319,7 +2341,7 @@ export function AdminDashboard({
                     : " o toca el lápiz para editar sobre la tarjeta."}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <ServiceSortControl
                   value={serviceSort}
                   onChange={handleChangeServiceSort}
@@ -2363,7 +2385,6 @@ export function AdminDashboard({
                 Servicios Principales ({mainServices.length})
               </h3>
               <div className="grid gap-3 sm:grid-cols-2">
-                {creatingCategory === "main" && renderInlineServiceEditor()}
                 {mainServices.map((service, idx) =>
                   editingServiceId === service.id ? (
                     <div key={service.id}>
@@ -2452,7 +2473,6 @@ export function AdminDashboard({
                 Adicionales y Diseños Extra ({addonServices.length})
               </h3>
               <div className="grid gap-3 sm:grid-cols-2">
-                {creatingCategory === "addon" && renderInlineServiceEditor()}
                 {addonServices.map((service, idx) =>
                   editingServiceId === service.id ? (
                     <div key={service.id}>
@@ -2540,6 +2560,21 @@ export function AdminDashboard({
                 )}
               </div>
             </div>
+
+            {/* Create New Service / Addon Modal Popup */}
+            {creatingCategory && (
+              <div
+                className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4 backdrop-blur-xs"
+                onClick={cancelServiceEditor}
+              >
+                <div
+                  className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-accent/25 bg-surface p-5 sm:p-6 shadow-2xl"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {renderInlineServiceEditor(undefined, true)}
+                </div>
+              </div>
+            )}
           </section>
         )}
 
@@ -3511,8 +3546,8 @@ export function AdminDashboard({
         {/* ==================== TAB 6: ADVANCED BRANDING, PAYMENT KEY & THEME STUDIO ==================== */}
         {activeTab === "branding" && (
           <div className="mt-6 space-y-4 sm:mt-8 min-w-0 max-w-full">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0 flex-1">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 sm:flex-1">
                 <h2 className="font-display text-2xl sm:text-3xl font-semibold text-fg">
                   Marca, Tema y Llave de Pago
                 </h2>
@@ -3521,10 +3556,12 @@ export function AdminDashboard({
                   tu llave de pago, colores, tipografía y temporada.
                 </p>
               </div>
-              <ExpandCollapseAllButton
-                allExpanded={brandingExpandAll.open}
-                onToggle={handleToggleAllBrandingSections}
-              />
+              <div className="shrink-0 self-start sm:self-center">
+                <ExpandCollapseAllButton
+                  allExpanded={brandingExpandAll.open}
+                  onToggle={handleToggleAllBrandingSections}
+                />
+              </div>
             </div>
 
             {/* Collapsible Payment Key Settings Card (visible to clients for 1-click copy) */}
