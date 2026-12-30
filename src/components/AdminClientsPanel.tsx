@@ -28,10 +28,6 @@ import {
   adminDeleteClientAction,
   adminUpdateClientProfileAction,
 } from "@/app/admin/actions";
-import {
-  CollapsibleSection,
-  ExpandCollapseAllButton,
-} from "@/components/CollapsibleSection";
 import type { ClientDirectoryEntry, SiteSettings } from "@/lib/types";
 
 interface AdminClientsPanelProps {
@@ -93,17 +89,6 @@ export function AdminClientsPanel({
   const [sortBy, setSortBy] = useState<
     "recent" | "name" | "appointments" | "spent"
   >("recent");
-
-  // Collapsible sections for clean view + "Desplegar todo"
-  const [openOverview, setOpenOverview] = useState(false);
-  const [openClientsList, setOpenClientsList] = useState(true);
-
-  const allExpanded = openOverview && openClientsList;
-  function handleToggleAll() {
-    const next = !allExpanded;
-    setOpenOverview(next);
-    setOpenClientsList(next);
-  }
 
   // Create / Edit Client Modal State
   const [createOpen, setCreateOpen] = useState(false);
@@ -286,8 +271,8 @@ export function AdminClientsPanel({
   return (
     <section className="mt-6 space-y-4 sm:mt-8 min-w-0 max-w-full">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 sm:flex-1">
           <h2 className="font-display text-2xl sm:text-3xl font-semibold text-fg">
             Directorio de Clientas
           </h2>
@@ -297,11 +282,7 @@ export function AdminClientsPanel({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <ExpandCollapseAllButton
-            allExpanded={allExpanded}
-            onToggle={handleToggleAll}
-          />
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={openCreateModal}
@@ -321,87 +302,80 @@ export function AdminClientsPanel({
         </div>
       </div>
 
-      {/* Section 1: KPI Strip + Search & Filters */}
-      <CollapsibleSection
-        title="Resumen, búsqueda y filtros"
-        subtitle={`${stats.total} clientas · ${stats.birthdayMonth} cumple este mes · ${stats.pushEnabled} con push`}
-        icon={<Search className="h-4 w-4" />}
-        open={openOverview}
-        onToggle={() => setOpenOverview((v) => !v)}
-        bodyClassName="space-y-4"
-      >
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
-          <button
-            type="button"
-            onClick={() => setFilter("all")}
-            className={`min-w-0 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
-              filter === "all"
-                ? "border-accent bg-accent/10 ring-2 ring-accent/20"
-                : "border-border bg-bg/40 hover:border-accent/45"
-            }`}
-          >
-            <p className="text-[11px] font-medium text-muted-fg truncate">
-              Total clientas
-            </p>
-            <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-fg">
-              {stats.total}
-            </p>
-          </button>
+      {/* Static KPI Summary Cards */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
+        <button
+          type="button"
+          onClick={() => setFilter("all")}
+          className={`min-w-0 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
+            filter === "all"
+              ? "border-accent bg-accent/10 ring-2 ring-accent/20"
+              : "border-border bg-surface hover:border-accent/45"
+          }`}
+        >
+          <p className="text-[11px] font-medium text-muted-fg leading-snug">
+            Total clientas
+          </p>
+          <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-fg">
+            {stats.total}
+          </p>
+        </button>
 
-          <button
-            type="button"
-            onClick={() => setFilter("birthday_month")}
-            className={`min-w-0 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
-              filter === "birthday_month"
-                ? "border-accent bg-accent/15 ring-2 ring-accent/25"
-                : "border-border bg-bg/40 hover:border-accent/45"
-            }`}
-          >
-            <p className="text-[11px] font-medium text-accent truncate">
-              Cumpleaños este mes
-            </p>
-            <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-accent">
-              {stats.birthdayMonth}
-            </p>
-          </button>
+        <button
+          type="button"
+          onClick={() => setFilter("birthday_month")}
+          className={`min-w-0 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
+            filter === "birthday_month"
+              ? "border-accent bg-accent/15 ring-2 ring-accent/25"
+              : "border-border bg-surface hover:border-accent/45"
+          }`}
+        >
+          <p className="text-[11px] font-medium text-accent leading-snug">
+            Cumple este mes
+          </p>
+          <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-accent">
+            {stats.birthdayMonth}
+          </p>
+        </button>
 
-          <button
-            type="button"
-            onClick={() => setFilter("has_birthday")}
-            className={`min-w-0 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
-              filter === "has_birthday"
-                ? "border-accent bg-accent/10 ring-2 ring-accent/20"
-                : "border-border bg-bg/40 hover:border-accent/45"
-            }`}
-          >
-            <p className="text-[11px] font-medium text-muted-fg truncate">
-              Con cumpleaños
-            </p>
-            <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-fg">
-              {stats.withBirthday}
-            </p>
-          </button>
+        <button
+          type="button"
+          onClick={() => setFilter("has_birthday")}
+          className={`min-w-0 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
+            filter === "has_birthday"
+              ? "border-accent bg-accent/10 ring-2 ring-accent/20"
+              : "border-border bg-surface hover:border-accent/45"
+          }`}
+        >
+          <p className="text-[11px] font-medium text-muted-fg leading-snug">
+            Con cumpleaños
+          </p>
+          <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-fg">
+            {stats.withBirthday}
+          </p>
+        </button>
 
-          <button
-            type="button"
-            onClick={() => setFilter("push_enabled")}
-            className={`min-w-0 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
-              filter === "push_enabled"
-                ? "border-emerald-600 bg-emerald-50 ring-2 ring-emerald-500/25"
-                : "border-border bg-bg/40 hover:border-emerald-500"
-            }`}
-          >
-            <p className="text-[11px] font-medium text-emerald-800 truncate">
-              Con alertas push
-            </p>
-            <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-emerald-700">
-              {stats.pushEnabled}
-            </p>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setFilter("push_enabled")}
+          className={`min-w-0 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
+            filter === "push_enabled"
+              ? "border-emerald-600 bg-emerald-50 ring-2 ring-emerald-500/25"
+              : "border-border bg-surface hover:border-emerald-500"
+          }`}
+        >
+          <p className="text-[11px] font-medium text-emerald-800 leading-snug">
+            Con alertas push
+          </p>
+          <p className="mt-0.5 font-display text-2xl sm:text-3xl font-semibold text-emerald-700">
+            {stats.pushEnabled}
+          </p>
+        </button>
+      </div>
 
-        {/* Search & Sort Controls */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      {/* Search & Filters Bar */}
+      <div className="rounded-2xl border border-border bg-surface p-3 sm:p-3.5 shadow-2xs">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative flex-1 min-w-0">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-fg" />
             <input
@@ -413,7 +387,7 @@ export function AdminClientsPanel({
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
             <select
               value={filter}
               onChange={(e) => setFilter(e.target.value as typeof filter)}
@@ -444,16 +418,10 @@ export function AdminClientsPanel({
             </select>
           </div>
         </div>
-      </CollapsibleSection>
+      </div>
 
-      {/* Section 2: Clients List */}
-      <CollapsibleSection
-        title={`Listado de clientas (${filteredClients.length})`}
-        subtitle="Toca el lápiz para editar perfil y sellos, o el botón + para agendarle una cita."
-        icon={<Users className="h-4 w-4" />}
-        open={openClientsList}
-        onToggle={() => setOpenClientsList((v) => !v)}
-      >
+      {/* Clients List (direct, no collapsible section) */}
+      <div className="min-w-0">
         {filteredClients.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-border bg-bg/30 p-8 text-center">
             <Users className="mx-auto h-8 w-8 text-muted-fg/60" />
@@ -637,7 +605,7 @@ export function AdminClientsPanel({
           })}
           </div>
         )}
-      </CollapsibleSection>
+      </div>
 
       {/* Create / Edit Client Modal */}
       {(createOpen || editingClient) && (

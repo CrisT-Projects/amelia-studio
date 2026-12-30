@@ -134,15 +134,14 @@ export function AdminInventoryPanel({
 
   // Collapsible sections for clean view + "Desplegar todo"
   const [openOverview, setOpenOverview] = useState(false);
-  const [openForm, setOpenForm] = useState(false);
+  const [formModalOpen, setFormModalOpen] = useState(false);
   const [openList, setOpenList] = useState(true);
   const [openHistory, setOpenHistory] = useState(false);
 
-  const allExpanded = openOverview && openForm && openList && openHistory;
+  const allExpanded = openOverview && openList && openHistory;
   function handleToggleAll() {
     const next = !allExpanded;
     setOpenOverview(next);
-    setOpenForm(next);
     setOpenList(next);
     setOpenHistory(next);
   }
@@ -218,7 +217,7 @@ export function AdminInventoryPanel({
 
   function startNewItem() {
     resetForm();
-    setOpenForm(true);
+    setFormModalOpen(true);
   }
 
   function startEditItem(item: InventoryItem) {
@@ -242,7 +241,13 @@ export function AdminInventoryPanel({
     setLowStockPercentThreshold(Number(item.low_stock_percent_threshold ?? 50));
     setReminderEnabled(Boolean(item.reminder_enabled));
     setNotes(item.notes || "");
-    setOpenForm(true);
+    setFormModalOpen(true);
+  }
+
+  function closeFormModal() {
+    if (isPending || uploadingPhoto) return;
+    resetForm();
+    setFormModalOpen(false);
   }
 
   async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -330,7 +335,7 @@ export function AdminInventoryPanel({
         onNotify("success", `Insumo "${res.item.name}" agregado al inventario.`);
       }
       resetForm();
-      setOpenForm(false);
+      setFormModalOpen(false);
     });
   }
 
@@ -538,8 +543,8 @@ export function AdminInventoryPanel({
   return (
     <section className="mt-6 space-y-4 sm:mt-8 min-w-0 max-w-full">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 sm:flex-1">
           <h2 className="font-display text-2xl sm:text-3xl font-semibold text-fg">
             Gestión de Insumos
           </h2>
@@ -549,7 +554,7 @@ export function AdminInventoryPanel({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <ExpandCollapseAllButton
             allExpanded={allExpanded}
             onToggle={handleToggleAll}
@@ -746,15 +751,40 @@ export function AdminInventoryPanel({
         </div>
       </CollapsibleSection>
 
-      {/* Section 2: Create / Edit Product Form */}
-      <CollapsibleSection
-        title={editingItemId ? "Editar insumo" : "Registrar nuevo insumo"}
-        subtitle="Foto, unidades, valor, fechas de entrada/salida/vencimiento y recordatorio de stock."
-        icon={<Plus className="h-4 w-4" />}
-        open={openForm}
-        onToggle={() => setOpenForm((v) => !v)}
-      >
-        <form onSubmit={handleSaveItem} className="space-y-4 min-w-0">
+      {/* Create / Edit Product Modal Popup */}
+      {formModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4 backdrop-blur-xs"
+          onClick={closeFormModal}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-accent/25 bg-surface p-5 sm:p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border/70 pb-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
+                  Inventario de insumos
+                </p>
+                <h3 className="font-display text-2xl font-semibold text-fg">
+                  {editingItemId ? "Editar insumo" : "Registrar nuevo insumo"}
+                </h3>
+                <p className="mt-0.5 text-xs text-muted-fg">
+                  Foto, unidades, valor, fechas de entrada/salida/vencimiento y
+                  recordatorio de stock.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeFormModal}
+                aria-label="Cerrar"
+                className="rounded-full p-1.5 text-muted-fg hover:bg-surface-muted hover:text-fg cursor-pointer shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveItem} className="space-y-4 min-w-0">
           {editingItemId && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent/10 px-3 py-2 text-xs">
               <span className="font-semibold text-accent truncate">
@@ -1171,19 +1201,14 @@ export function AdminInventoryPanel({
             />
           </label>
 
-          <div className="flex items-center justify-end gap-2">
-            {editingItemId && (
-              <button
-                type="button"
-                onClick={() => {
-                  resetForm();
-                  setOpenForm(false);
-                }}
-                className="rounded-xl border border-border px-4 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
-              >
-                Cancelar
-              </button>
-            )}
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/70">
+            <button
+              type="button"
+              onClick={closeFormModal}
+              className="rounded-xl border border-border px-4 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
+            >
+              Cancelar
+            </button>
             <button
               type="submit"
               disabled={isPending || uploadingPhoto}
@@ -1198,7 +1223,9 @@ export function AdminInventoryPanel({
             </button>
           </div>
         </form>
-      </CollapsibleSection>
+          </div>
+        </div>
+      )}
 
       {/* Section 3: Inventory Items Grid */}
       <CollapsibleSection

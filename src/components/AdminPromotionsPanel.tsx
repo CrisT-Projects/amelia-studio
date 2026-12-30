@@ -460,7 +460,7 @@ export function AdminPromotionsPanel({
   return (
     <section className="mt-6 space-y-5 sm:mt-8 min-w-0 max-w-full">
       {/* Sub-navigation: Bonos y Promociones vs Avisos a Clientas */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex rounded-2xl border border-accent/25 bg-surface p-1 shadow-xs">
           <button
             type="button"
@@ -1086,53 +1086,55 @@ export function AdminPromotionsPanel({
                 {scheduledAnnouncements.map((a) => (
                   <div
                     key={a.id}
-                    className="min-w-0 rounded-2xl border border-amber-300/80 bg-amber-50/45 p-3.5 sm:p-4 space-y-2"
+                    className="min-w-0 max-w-full overflow-hidden rounded-2xl border border-amber-300/80 bg-amber-50/50 p-3.5 sm:p-4 space-y-3"
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-400 bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-950">
-                            <Clock className="h-3 w-3" />
-                            {formatScheduledDateTimeCO(a.scheduled_for)}
-                          </span>
-                          <span className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-muted-fg border border-border">
-                            {a.target_audience === "birthday_month"
-                              ? "🎂 Cumpleañeras"
-                              : "👥 Todas"}
-                          </span>
-                        </div>
-                        <p className="text-sm font-semibold text-fg break-words">
-                          {a.title}
-                        </p>
-                        <p className="text-xs text-muted-fg line-clamp-2 break-words">
-                          {a.message}
-                        </p>
-                      </div>
+                    {/* Metadata badges row */}
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/80 bg-amber-100/90 px-2.5 py-1 text-[11px] font-semibold text-amber-950 whitespace-nowrap">
+                        <Clock className="h-3 w-3 shrink-0 text-amber-800" />
+                        {formatScheduledDateTimeCO(a.scheduled_for)}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-surface px-2.5 py-1 text-[11px] font-medium text-muted-fg border border-border whitespace-nowrap">
+                        {a.target_audience === "birthday_month"
+                          ? "🎂 Cumpleañeras"
+                          : "👥 Todas"}
+                      </span>
+                    </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          disabled={busyAnnouncementId === a.id}
-                          onClick={() => handleSendScheduledNow(a)}
-                          className="inline-flex items-center gap-1 rounded-xl bg-accent px-2.5 py-1.5 text-[11px] font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                        >
-                          {busyAnnouncementId === a.id ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <Send className="h-3 w-3" />
-                          )}
-                          Enviar ahora
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyAnnouncementId === a.id}
-                          onClick={() => handleCancelScheduled(a)}
-                          className="inline-flex items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-900 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
-                        >
-                          <XCircle className="h-3 w-3" />
-                          Cancelar
-                        </button>
-                      </div>
+                    {/* Title & Message */}
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-sm font-semibold text-fg leading-snug break-words">
+                        {a.title}
+                      </p>
+                      <p className="text-xs text-muted-fg leading-relaxed line-clamp-3 break-words">
+                        {a.message}
+                      </p>
+                    </div>
+
+                    {/* Action buttons bar */}
+                    <div className="flex flex-wrap items-center justify-end gap-2 border-t border-amber-200/80 pt-2.5">
+                      <button
+                        type="button"
+                        disabled={busyAnnouncementId === a.id}
+                        onClick={() => handleSendScheduledNow(a)}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg shadow-2xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        {busyAnnouncementId === a.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Send className="h-3.5 w-3.5" />
+                        )}
+                        Enviar ahora
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAnnouncementId === a.id}
+                        onClick={() => handleCancelScheduled(a)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-rose-300 bg-surface px-3.5 py-1.5 text-xs font-medium text-rose-800 hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        Cancelar
+                      </button>
                     </div>
                   </div>
                 ))}
