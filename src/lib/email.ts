@@ -1345,3 +1345,102 @@ export async function sendTestNotificationEmail(payload: {
     html,
   });
 }
+
+/** Sends a restock / expiration alert summary email to the studio admin. */
+export async function sendInventoryLowStockEmail(payload: {
+  toEmail: string;
+  brandName: string;
+  lowStockItems: {
+    name: string;
+    quantityLabel: string;
+    statusLabel: string;
+  }[];
+  expiringItems: {
+    name: string;
+    expirationDate: string;
+    isExpired: boolean;
+  }[];
+}) {
+  const adminUrl = `${getBaseSiteUrl()}/admin`;
+  const totalAlerts =
+    payload.lowStockItems.length + payload.expiringItems.length;
+  const subject = `📦 Recordatorio de Inventario (${totalAlerts} alerta${
+    totalAlerts === 1 ? "" : "s"
+  }) · ${payload.brandName}`;
+
+  const lowStockHtml =
+    payload.lowStockItems.length > 0
+      ? `
+        <h3 style="margin:0 0 10px;font-size:15px;color:#9a3412;">⚠️ Insumos por agotarse / agotados (${payload.lowStockItems.length})</h3>
+        <table style="width:100%;border-collapse:collapse;margin-bottom:20px;font-size:13px;">
+          ${payload.lowStockItems
+            .map(
+              (item) => `
+            <tr>
+              <td style="padding:8px 0;border-bottom:1px solid #efe3d5;font-weight:600;color:#1b1410;">${escapeHtml(
+                item.name
+              )}</td>
+              <td style="padding:8px 0;border-bottom:1px solid #efe3d5;text-align:right;color:#9a3412;font-weight:600;">${escapeHtml(
+                item.quantityLabel
+              )} · ${escapeHtml(item.statusLabel)}</td>
+            </tr>`
+            )
+            .join("")}
+        </table>
+      `
+      : "";
+
+  const expiringHtml =
+    payload.expiringItems.length > 0
+      ? `
+        <h3 style="margin:0 0 10px;font-size:15px;color:#b91c1c;">⏰ Insumos próximos a vencer / vencidos (${payload.expiringItems.length})</h3>
+        <table style="width:100%;border-collapse:collapse;margin-bottom:20px;font-size:13px;">
+          ${payload.expiringItems
+            .map(
+              (item) => `
+            <tr>
+              <td style="padding:8px 0;border-bottom:1px solid #efe3d5;font-weight:600;color:#1b1410;">${escapeHtml(
+                item.name
+              )}</td>
+              <td style="padding:8px 0;border-bottom:1px solid #efe3d5;text-align:right;color:${
+                item.isExpired ? "#b91c1c" : "#9a3412"
+              };font-weight:600;">${
+                item.isExpired ? "Vencido" : "Vence"
+              }: ${escapeHtml(item.expirationDate)}</td>
+            </tr>`
+            )
+            .join("")}
+        </table>
+      `
+      : "";
+
+  const html = `
+    <div style="font-family:'Helvetica Neue',Arial,sans-serif;background:#f6efe7;padding:32px 16px;color:#1b1410;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #decbb6;border-radius:16px;overflow:hidden;">
+        <div style="height:6px;background:linear-gradient(90deg,#1c1410,#a86434);"></div>
+        <div style="background:#1c1410;color:#fcf7f1;padding:24px 28px;">
+          <p style="margin:0;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;color:#df9f6c;">Gestión de Insumos</p>
+          <h1 style="margin:8px 0 0;font-size:22px;font-weight:500;letter-spacing:0.12em;">${escapeHtml(
+            payload.brandName
+          )}</h1>
+        </div>
+        <div style="padding:28px;">
+          <p style="margin:0 0 16px;font-size:14px;color:#4a433d;line-height:1.6;">
+            Aquí tienes el resumen actual de insumos que requieren reposición o revisión de fecha de vencimiento:
+          </p>
+          ${lowStockHtml}
+          ${expiringHtml}
+          ${renderActionButton(adminUrl, "Abrir Gestión de Insumos")}
+        </div>
+      </div>
+    </div>
+  `;
+
+  return sendEmail({
+    to: payload.toEmail.trim(),
+    replyTo: payload.toEmail.trim(),
+    brandName: payload.brandName,
+    subject,
+    html,
+  });
+}

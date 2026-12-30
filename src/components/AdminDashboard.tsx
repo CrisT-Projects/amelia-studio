@@ -26,6 +26,7 @@ import {
   Loader2,
   LogOut,
   Menu,
+  Package,
   Palette,
   Plus,
   QrCode,
@@ -69,6 +70,7 @@ import {
 import { AdminModularThemeStudio } from "@/components/AdminModularThemeStudio";
 import { AdminClientsPanel } from "@/components/AdminClientsPanel";
 import { AdminEmailSettingsCard } from "@/components/AdminEmailSettingsCard";
+import { AdminInventoryPanel } from "@/components/AdminInventoryPanel";
 import { AdminLoyaltyPanel } from "@/components/AdminLoyaltyPanel";
 import { AdminPromotionsPanel } from "@/components/AdminPromotionsPanel";
 import {
@@ -94,6 +96,7 @@ import {
   getAppointmentsInRangeAction,
   getClientsDirectoryAction,
   getGlobalAgendaStatsAction,
+  getInventoryDataAction,
   getPromotionsAndAnnouncementsAction,
   getVisitAnalyticsAction,
   notifyClientsAboutBlockAction,
@@ -115,6 +118,8 @@ import type {
   BlockedDate,
   ClientDirectoryEntry,
   GlobalAgendaStats,
+  InventoryItem,
+  InventoryMovement,
   Profile,
   Promotion,
   Service,
@@ -128,6 +133,7 @@ type AdminTab =
   | "agenda"
   | "clients"
   | "services"
+  | "inventory"
   | "schedule"
   | "promotions"
   | "analytics"
@@ -137,6 +143,7 @@ const ADMIN_TABS: { id: AdminTab; label: string; icon: typeof Calendar }[] = [
   { id: "agenda", label: "Agenda", icon: Calendar },
   { id: "clients", label: "Clientes", icon: Users },
   { id: "services", label: "Servicios", icon: Scissors },
+  { id: "inventory", label: "Insumos", icon: Package },
   { id: "schedule", label: "Horarios y Bloqueos", icon: CalendarOff },
   { id: "promotions", label: "Bonos y Avisos", icon: Gift },
   { id: "analytics", label: "Estadísticas", icon: BarChart3 },
@@ -318,6 +325,14 @@ export function AdminDashboard({
   const [clients, setClients] = useState<ClientDirectoryEntry[]>([]);
   const [loadingClients, setLoadingClients] = useState(false);
   const [clientsLoaded, setClientsLoaded] = useState(false);
+
+  // ==================== INVENTORY / SUPPLIES STATE ====================
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
+  const [inventoryMovements, setInventoryMovements] = useState<
+    InventoryMovement[]
+  >([]);
+  const [inventoryLoaded, setInventoryLoaded] = useState(false);
+  const [loadingInventory, setLoadingInventory] = useState(false);
 
   // ==================== BRANDING & THEME STUDIO STATE ====================
   const [brandingDraft, setBrandingDraft] = useState<BrandingDraft>(() => ({
@@ -582,11 +597,27 @@ export function AdminDashboard({
     setLoadingClients(false);
   }
 
+  async function loadInventory() {
+    setLoadingInventory(true);
+    const res = await getInventoryDataAction();
+    if (res.ok) {
+      setInventoryItems(res.items);
+      setInventoryMovements(res.movements);
+      setInventoryLoaded(true);
+    } else {
+      notify("error", res.error);
+    }
+    setLoadingInventory(false);
+  }
+
   function handleSelectTab(tab: AdminTab) {
     setActiveTab(tab);
     setMobileNavOpen(false);
     if (tab === "clients" && !clientsLoaded && !loadingClients) {
       loadClients();
+    }
+    if (tab === "inventory" && !inventoryLoaded && !loadingInventory) {
+      loadInventory();
     }
     if (tab === "analytics" && !analytics && !loadingAnalytics) {
       loadAnalytics();
@@ -3385,6 +3416,22 @@ export function AdminDashboard({
               )}
             </div>
           </section>
+        )}
+
+        {/* ==================== TAB: INVENTORY / SUPPLIES MANAGEMENT ==================== */}
+        {activeTab === "inventory" && (
+          <AdminInventoryPanel
+            items={inventoryItems}
+            movements={inventoryMovements}
+            loading={loadingInventory}
+            settings={settings}
+            onRefresh={loadInventory}
+            onItemsChange={setInventoryItems}
+            onMovementAdded={(mov) =>
+              setInventoryMovements((prev) => [mov, ...prev].slice(0, 60))
+            }
+            onNotify={notify}
+          />
         )}
 
         {/* ==================== TAB: CLIENTS DIRECTORY ==================== */}
