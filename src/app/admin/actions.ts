@@ -29,12 +29,13 @@ import {
   sendClientBookingConfirmedEmail,
   sendClientBookingPendingEmail,
   sendClientBookingUpdatedByAdminEmail,
+  sendInventoryLowStockEmail,
   sendPromotionalAnnouncementEmail,
   sendTestNotificationEmail,
   type BroadcastEmailResult,
 } from "@/lib/email";
 import { encryptSmtpPassword } from "@/lib/smtp-crypto";
-import { sendPushToClients, sendPushToUser } from "@/lib/push";
+import { sendPushToAdmins, sendPushToClients, sendPushToUser } from "@/lib/push";
 import {
   dispatchDueReminders,
   type DispatchRemindersResult,
@@ -51,6 +52,10 @@ import type {
   DiscountType,
   FontPairingId,
   GlobalAgendaStats,
+  InventoryItem,
+  InventoryMovement,
+  InventoryMovementType,
+  InventoryTrackingMode,
   Promotion,
   SeasonalIntensity,
   SeasonalThemeId,
@@ -3398,6 +3403,612 @@ export async function adminDeleteClientAction(input: {
       ok: false,
       error:
         err instanceof Error ? err.message : "Error eliminando la clienta.",
+    };
+  }
+}
+
+// =============================================================================
+// INVENTORY & SUPPLIES MANAGEMENT ("Gestión de Insumos")
+// =============================================================================
+
+function isInventoryItemLowStock(item: Pick<
+  InventoryItem,
+  | "reminder_enabled"
+  | "tracking_mode"
+  | "quantity"
+  | "low_stock_threshold"
+  | "sealed_containers"
+  | "open_container_percent"
+  | "low_stock_percent_threshold"
+>): boolean {
+  if (!item.reminder_enabled) return false;
+  if (Number(item.quantity) <= 0) return true;
+  if (item.tracking_mode === "volume") {
+    const byPercent =
+      Number(item.sealed_containers) <= 0 &&
+      Number(item.open_container_percent) <=
+        Number(item.low_stock_percent_threshold);
+    const byQty =
+      Number(item.low_stock_threshold) > 0 &&
+      Number(item.quantity) <= Number(item.low_stock_threshold);
+    return byPercent || byQty;
+  }
+  return (
+    Number(item.low_stock_threshold) > 0 &&
+    Number(item.quantity) <= Number(item.low_stock_threshold)
+  );
+}
+
+function computeVolumeQuantity(
+  capacity: number,
+  sealedContainers: number,
+  openPercent: number
+): number {
+  const safeCap = Math.max(0.01, capacity);
+  const safeSealed = Math.max(0, Math.floor(sealedContainers));
+  const safePct = Math.max(0, Math.min(100, Math.round(openPercent)));
+  return Number(
+    (safeSealed * safeCap + (safeCap * safePct) / 100).toFixed(2)
+  );
+}
+
+export async function getInventoryDataAction(): Promise<
+  | { ok: true; items: InventoryItem[]; movements: InventoryMovement[] }
+  | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const [itemsRes, movsRes] = await Promise.all([
+      supabase
+        .from("inventory_items")
+        .select("*")
+        .order("name", { ascending: true }),
+      supabase
+        .from("inventory_movements")
+        .select("*")
+        .order("movement_date", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(60),
+    ]);
+
+    if (itemsRes.error) {
+      if (itemsRes.error.message.includes("inventory_items")) {
+        return {
+          ok: false,
+          error:
+            "Falta ejecutar la migración 0021 en Supabase para activar Gestión de Insumos.",
+        };
+      }
+      return { ok: false, error: itemsRes.error.message };
+    }
+
+    const items = (itemsRes.data ?? []) as InventoryItem[];
+    const itemById = new Map(items.map((i) => [i.id, i]));
+    const movements = ((movsRes.data ?? []) as InventoryMovement[]).map((m) => ({
+      ...m,
+      item_name: itemById.get(m.item_id)?.name ?? "Insumo",
+      item_unit: itemById.get(m.item_id)?.unit ?? "unidades",
+    }));
+
+    return { ok: true, items, movements };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error cargando el inventario de insumos.",
+    };
+  }
+}
+
+export interface UpsertInventoryItemInput {
+  id?: string;
+  name: string;
+  category: string;
+  photo_url?: string | null;
+  tracking_mode: InventoryTrackingMode;
+  unit: string;
+  quantity: number;
+  container_capacity?: number | null;
+  sealed_containers?: number;
+  open_container_percent?: number;
+  unit_cost: number;
+  entry_date?: string | null;
+  exit_date?: string | null;
+  expiration_date?: string | null;
+  low_stock_threshold: number;
+  low_stock_percent_threshold?: number;
+  reminder_enabled: boolean;
+  notes?: string;
+}
+
+export async function upsertInventoryItemAction(
+  input: UpsertInventoryItemInput
+): Promise<
+  | {
+      ok: true;
+      item: InventoryItem;
+      initialMovement?: InventoryMovement | null;
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    const { profile } = await requireAdmin();
+    const supabase = await createClient();
+
+    const cleanName = input.name.trim().slice(0, 120);
+    if (!cleanName) {
+      return { ok: false, error: "El nombre del producto es obligatorio." };
+    }
+
+    const cleanDate = (v?: string | null) =>
+      v && /^\d{4}-\d{2}-\d{2}$/.test(v.trim()) ? v.trim() : null;
+
+    const cleanPhoto =
+      input.photo_url && isSafeLogoUrl(input.photo_url)
+        ? input.photo_url.trim()
+        : null;
+
+    const trackingMode: InventoryTrackingMode =
+      input.tracking_mode === "volume" ? "volume" : "unit";
+
+    let finalQty = Math.max(0, Number(input.quantity) || 0);
+    let containerCap: number | null = null;
+    let sealedContainers = 0;
+    let openPercent = 100;
+
+    if (trackingMode === "volume") {
+      containerCap = Math.max(1, Number(input.container_capacity) || 100);
+      sealedContainers = Math.max(0, Math.floor(Number(input.sealed_containers) || 0));
+      openPercent = Math.max(
+        0,
+        Math.min(100, Math.round(Number(input.open_container_percent ?? 100)))
+      );
+      finalQty = computeVolumeQuantity(containerCap, sealedContainers, openPercent);
+    }
+
+    const payload = {
+      name: cleanName,
+      category: (input.category || "General").trim().slice(0, 60) || "General",
+      photo_url: cleanPhoto,
+      tracking_mode: trackingMode,
+      unit: (input.unit || "unidades").trim().slice(0, 30) || "unidades",
+      quantity: Number(finalQty.toFixed(2)),
+      container_capacity: containerCap,
+      sealed_containers: sealedContainers,
+      open_container_percent: openPercent,
+      unit_cost: Math.max(0, Number(input.unit_cost) || 0),
+      entry_date: cleanDate(input.entry_date),
+      exit_date: cleanDate(input.exit_date),
+      expiration_date: cleanDate(input.expiration_date),
+      low_stock_threshold: Math.max(0, Number(input.low_stock_threshold) || 0),
+      low_stock_percent_threshold: Math.max(
+        0,
+        Math.min(100, Math.round(Number(input.low_stock_percent_threshold ?? 50)))
+      ),
+      reminder_enabled: Boolean(input.reminder_enabled),
+      notes: (input.notes ?? "").trim().slice(0, 400),
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data, error } = input.id
+      ? await supabase
+          .from("inventory_items")
+          .update(payload)
+          .eq("id", input.id)
+          .select("*")
+          .single()
+      : await supabase
+          .from("inventory_items")
+          .insert(payload)
+          .select("*")
+          .single();
+
+    if (error || !data) {
+      if (error?.message?.includes("inventory_items")) {
+        return {
+          ok: false,
+          error:
+            "Falta ejecutar la migración 0021 en Supabase para guardar insumos.",
+        };
+      }
+      return {
+        ok: false,
+        error: error?.message || "No se pudo guardar el insumo.",
+      };
+    }
+
+    const savedItem = data as InventoryItem;
+    let initialMovement: InventoryMovement | null = null;
+
+    // Record initial entry movement on creation if quantity > 0
+    if (!input.id && Number(savedItem.quantity) > 0) {
+      const movDate =
+        savedItem.entry_date || new Date().toISOString().slice(0, 10);
+      const { data: movData } = await supabase
+        .from("inventory_movements")
+        .insert({
+          item_id: savedItem.id,
+          movement_type: "entry",
+          quantity_delta: Number(savedItem.quantity),
+          resulting_quantity: Number(savedItem.quantity),
+          unit_cost: Number(savedItem.unit_cost) || null,
+          movement_date: movDate,
+          notes: "Inventario inicial registrado",
+          created_by: profile.id,
+        })
+        .select("*")
+        .single();
+
+      if (movData) {
+        initialMovement = {
+          ...(movData as InventoryMovement),
+          item_name: savedItem.name,
+          item_unit: savedItem.unit,
+        };
+      }
+    }
+
+    revalidatePath("/admin");
+    return { ok: true, item: savedItem, initialMovement };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : "Error guardando el insumo.",
+    };
+  }
+}
+
+export async function recordInventoryMovementAction(input: {
+  itemId: string;
+  movementType: InventoryMovementType;
+  amount?: number; // units/ml added or removed (for entry/exit)
+  containersAdded?: number; // optional sealed containers added on entry in volume mode
+  newOpenPercent?: number; // for level_update in volume mode (0-100)
+  openNextContainer?: boolean; // decrement sealed_containers by 1 and set open_container_percent = 100
+  movementDate?: string; // YYYY-MM-DD
+  unitCost?: number | null;
+  notes?: string;
+}): Promise<
+  | {
+      ok: true;
+      item: InventoryItem;
+      movement: InventoryMovement;
+      triggeredLowStock: boolean;
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    const [{ profile }, settings] = await Promise.all([
+      requireAdmin(),
+      getAdminSiteSettings(),
+    ]);
+    const supabase = await createClient();
+
+    const { data: existingData, error: fetchErr } = await supabase
+      .from("inventory_items")
+      .select("*")
+      .eq("id", input.itemId)
+      .single();
+
+    if (fetchErr || !existingData) {
+      return { ok: false, error: "No se encontró el insumo." };
+    }
+
+    const existing = existingData as InventoryItem;
+    const cleanDate =
+      input.movementDate && /^\d{4}-\d{2}-\d{2}$/.test(input.movementDate)
+        ? input.movementDate
+        : new Date().toISOString().slice(0, 10);
+
+    const prevQty = Number(existing.quantity) || 0;
+    let nextQty = prevQty;
+    let nextSealed = Number(existing.sealed_containers) || 0;
+    let nextOpenPct = Number(existing.open_container_percent ?? 100);
+    let delta = 0;
+    let movementNotes = (input.notes ?? "").trim().slice(0, 300);
+
+    const cap = Math.max(1, Number(existing.container_capacity) || 100);
+
+    if (input.movementType === "entry") {
+      if (
+        existing.tracking_mode === "volume" &&
+        input.containersAdded &&
+        input.containersAdded > 0
+      ) {
+        const addedContainers = Math.floor(input.containersAdded);
+        nextSealed += addedContainers;
+        delta = Number((addedContainers * cap).toFixed(2));
+        nextQty = computeVolumeQuantity(cap, nextSealed, nextOpenPct);
+        if (!movementNotes) {
+          movementNotes = `Entrada de ${addedContainers} envase(s) cerrado(s) de ${cap} ${existing.unit}`;
+        }
+      } else {
+        const addAmt = Math.max(0, Number(input.amount) || 0);
+        if (addAmt <= 0) {
+          return {
+            ok: false,
+            error: "Ingresa una cantidad mayor a 0 para registrar la entrada.",
+          };
+        }
+        delta = Number(addAmt.toFixed(2));
+        nextQty = Number((prevQty + delta).toFixed(2));
+        if (existing.tracking_mode === "volume") {
+          nextSealed = Math.floor(nextQty / cap);
+          const rem = nextQty - nextSealed * cap;
+          if (rem === 0 && nextSealed > 0) {
+            nextSealed -= 1;
+            nextOpenPct = 100;
+          } else {
+            nextOpenPct = Math.min(100, Math.round((rem / cap) * 100));
+          }
+        }
+      }
+    } else if (input.movementType === "exit") {
+      const subAmt = Math.max(0, Number(input.amount) || 0);
+      if (subAmt <= 0) {
+        return {
+          ok: false,
+          error: "Ingresa una cantidad mayor a 0 para registrar la salida.",
+        };
+      }
+      delta = -Number(Math.min(prevQty, subAmt).toFixed(2));
+      nextQty = Number(Math.max(0, prevQty - subAmt).toFixed(2));
+      if (existing.tracking_mode === "volume") {
+        if (nextQty <= 0) {
+          nextSealed = 0;
+          nextOpenPct = 0;
+        } else {
+          nextSealed = Math.floor(nextQty / cap);
+          const rem = nextQty - nextSealed * cap;
+          if (rem === 0 && nextSealed > 0) {
+            nextSealed -= 1;
+            nextOpenPct = 100;
+          } else {
+            nextOpenPct = Math.min(100, Math.round((rem / cap) * 100));
+          }
+        }
+      }
+    } else {
+      // level_update (high-volume visual % check or opening next sealed container)
+      if (input.openNextContainer) {
+        if (nextSealed <= 0) {
+          return {
+            ok: false,
+            error: "No tienes envases cerrados en reserva para abrir.",
+          };
+        }
+        nextSealed -= 1;
+        nextOpenPct = 100;
+        nextQty = computeVolumeQuantity(cap, nextSealed, nextOpenPct);
+        delta = Number((nextQty - prevQty).toFixed(2));
+        if (!movementNotes) {
+          movementNotes = `Se abrió un envase de reserva (quedan ${nextSealed} cerrado(s))`;
+        }
+      } else {
+        nextOpenPct = Math.max(
+          0,
+          Math.min(100, Math.round(Number(input.newOpenPercent ?? nextOpenPct)))
+        );
+        nextQty = computeVolumeQuantity(cap, nextSealed, nextOpenPct);
+        delta = Number((nextQty - prevQty).toFixed(2));
+        if (!movementNotes) {
+          movementNotes = `Nivel del envase en uso actualizado a ${nextOpenPct}%`;
+        }
+      }
+    }
+
+    const itemPatch: Record<string, unknown> = {
+      quantity: nextQty,
+      sealed_containers: nextSealed,
+      open_container_percent: nextOpenPct,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (input.movementType === "entry") {
+      itemPatch.entry_date = cleanDate;
+      if (input.unitCost !== undefined && input.unitCost !== null && Number(input.unitCost) >= 0) {
+        itemPatch.unit_cost = Number(input.unitCost);
+      }
+    } else if (input.movementType === "exit" || delta < 0) {
+      itemPatch.exit_date = cleanDate;
+    }
+
+    const { data: updatedData, error: updErr } = await supabase
+      .from("inventory_items")
+      .update(itemPatch)
+      .eq("id", existing.id)
+      .select("*")
+      .single();
+
+    if (updErr || !updatedData) {
+      return {
+        ok: false,
+        error: updErr?.message || "No se pudo actualizar el inventario.",
+      };
+    }
+
+    const updatedItem = updatedData as InventoryItem;
+
+    const { data: movData, error: movErr } = await supabase
+      .from("inventory_movements")
+      .insert({
+        item_id: existing.id,
+        movement_type: input.movementType,
+        quantity_delta: delta,
+        resulting_quantity: nextQty,
+        unit_cost:
+          input.unitCost !== undefined && input.unitCost !== null
+            ? Math.max(0, Number(input.unitCost))
+            : null,
+        movement_date: cleanDate,
+        notes: movementNotes,
+        created_by: profile.id,
+      })
+      .select("*")
+      .single();
+
+    if (movErr || !movData) {
+      return {
+        ok: false,
+        error:
+          movErr?.message || "Se actualizó el stock pero falló el historial.",
+      };
+    }
+
+    const wasLow = isInventoryItemLowStock(existing);
+    const isNowLow = isInventoryItemLowStock(updatedItem);
+    const triggeredLowStock = isNowLow && (!wasLow || nextQty === 0);
+
+    if (triggeredLowStock) {
+      const qtySummary =
+        updatedItem.tracking_mode === "volume"
+          ? `${updatedItem.open_container_percent}% en envase abierto (${updatedItem.quantity} ${updatedItem.unit})`
+          : `${updatedItem.quantity} ${updatedItem.unit}`;
+
+      await sendPushToAdmins(
+        {
+          title: `📦 Stock bajo · ${settings.brand_name}`,
+          body: `${updatedItem.name} está por agotarse: quedan ${qtySummary}.`,
+          url: "/admin",
+          tag: `low-stock-${updatedItem.id}`,
+        },
+        supabase
+      );
+    }
+
+    revalidatePath("/admin");
+    return {
+      ok: true,
+      item: updatedItem,
+      movement: {
+        ...(movData as InventoryMovement),
+        item_name: updatedItem.name,
+        item_unit: updatedItem.unit,
+      },
+      triggeredLowStock,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error registrando movimiento de inventario.",
+    };
+  }
+}
+
+export async function deleteInventoryItemAction(
+  id: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+    const { error } = await supabase
+      .from("inventory_items")
+      .delete()
+      .eq("id", id);
+
+    if (error) return { ok: false, error: error.message };
+    revalidatePath("/admin");
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error ? err.message : "Error eliminando el insumo.",
+    };
+  }
+}
+
+export async function sendInventoryAlertsEmailAction(): Promise<
+  { ok: true; count: number } | { ok: false; error: string }
+> {
+  try {
+    const [, settings] = await Promise.all([
+      requireAdmin(),
+      getAdminSiteSettings(),
+    ]);
+    const supabase = await createClient();
+
+    const recipient = settings.notification_email?.trim();
+    if (!recipient) {
+      return {
+        ok: false,
+        error:
+          "Configura primero tu correo de alertas en Marca y Tema → Correo de Notificaciones.",
+      };
+    }
+
+    const { data, error } = await supabase
+      .from("inventory_items")
+      .select("*")
+      .order("name", { ascending: true });
+
+    if (error) return { ok: false, error: error.message };
+
+    const items = (data ?? []) as InventoryItem[];
+    const todayISO = new Date().toISOString().slice(0, 10);
+    const soonISO = addDaysToISO(todayISO, 30);
+
+    const lowStockItems = items
+      .filter((i) => isInventoryItemLowStock(i))
+      .map((i) => ({
+        name: i.name,
+        quantityLabel:
+          i.tracking_mode === "volume"
+            ? `${i.quantity} ${i.unit} (${i.open_container_percent}% abierto · ${i.sealed_containers} cerrado(s))`
+            : `${i.quantity} ${i.unit}`,
+        statusLabel: Number(i.quantity) <= 0 ? "Agotado" : "Stock bajo",
+      }));
+
+    const expiringItems = items
+      .filter(
+        (i) =>
+          i.expiration_date && i.expiration_date <= soonISO
+      )
+      .map((i) => ({
+        name: i.name,
+        expirationDate: i.expiration_date!,
+        isExpired: i.expiration_date! < todayISO,
+      }));
+
+    const total = lowStockItems.length + expiringItems.length;
+    if (total === 0) {
+      return {
+        ok: false,
+        error:
+          "¡Todo al día! No tienes insumos por agotarse ni próximos a vencer en los próximos 30 días.",
+      };
+    }
+
+    const res = await sendInventoryLowStockEmail({
+      toEmail: recipient,
+      brandName: settings.brand_name,
+      lowStockItems,
+      expiringItems,
+    });
+
+    if (!res.sent) {
+      return {
+        ok: false,
+        error: `No se pudo enviar el correo de alerta: ${res.reason || "error SMTP"}`,
+      };
+    }
+
+    return { ok: true, count: total };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error enviando recordatorio de stock.",
     };
   }
 }

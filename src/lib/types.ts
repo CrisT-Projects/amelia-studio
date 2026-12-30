@@ -247,3 +247,44 @@ export interface BusySlot {
   start_time: string;
   end_time: string;
 }
+
+export type InventoryTrackingMode = "unit" | "volume";
+export type InventoryMovementType = "entry" | "exit" | "level_update";
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: string;
+  photo_url: string | null;
+  tracking_mode: InventoryTrackingMode;
+  unit: string;
+  quantity: number;
+  container_capacity: number | null;
+  sealed_containers: number;
+  open_container_percent: number;
+  unit_cost: number;
+  entry_date: string | null; // YYYY-MM-DD
+  exit_date: string | null; // YYYY-MM-DD
+  expiration_date: string | null; // YYYY-MM-DD
+  low_stock_threshold: number;
+  low_stock_percent_threshold: number;
+  reminder_enabled: boolean;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InventoryMovement {
+  id: string;
+  item_id: string;
+  item_name?: string;
+  item_unit?: string;
+  movement_type: InventoryMovementType;
+  quantity_delta: number;
+  resulting_quantity: number;
+  unit_cost: number | null;
+  movement_date: string; // YYYY-MM-DD
+  notes: string;
+  created_by: string | null;
+  created_at: string;
+}
