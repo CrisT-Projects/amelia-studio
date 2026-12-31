@@ -2362,7 +2362,7 @@ export async function sendAnnouncementAction(input: {
   message: string;
   promoId?: string | null;
   targetAudience: "all_clients" | "birthday_month";
-  announcementKind?: "promo" | "legal";
+  announcementKind?: "promo" | "info" | "legal";
   scheduledFor?: string | null;
 }): Promise<
   | {
@@ -2389,10 +2389,14 @@ export async function sendAnnouncementAction(input: {
       };
     }
 
-    const isLegalNotice = input.announcementKind === "legal";
-    const announcementKind: "promo" | "legal" = isLegalNotice
-      ? "legal"
-      : "promo";
+    const announcementKind: "promo" | "info" | "legal" =
+      input.announcementKind === "legal"
+        ? "legal"
+        : input.announcementKind === "info"
+        ? "info"
+        : "promo";
+    const isLegalNotice = announcementKind === "legal";
+    const isInfoNotice = announcementKind === "info";
 
     // Optional scheduled future dispatch
     if (input.scheduledFor && input.scheduledFor.trim()) {
@@ -2416,7 +2420,7 @@ export async function sendAnnouncementAction(input: {
         .insert({
           title: cleanTitle,
           message: cleanMessage,
-          promo_id: !isLegalNotice && input.promoId ? input.promoId : null,
+          promo_id: announcementKind === "promo" && input.promoId ? input.promoId : null,
           target_audience: input.targetAudience,
           sent_count: 0,
           status: "scheduled",
@@ -2518,12 +2522,16 @@ export async function sendAnnouncementAction(input: {
         message: cleanMessage,
         badgeLabel: isLegalNotice
           ? "Aviso Importante · Privacidad"
+          : isInfoNotice
+          ? "Comunicado"
           : "Promoción Especial",
         ctaLabel: isLegalNotice
           ? "Leer Política de Privacidad"
+          : isInfoNotice
+          ? "Agendar mi cita"
           : "Agendar mi cita ahora",
         ctaPath: isLegalNotice ? "/privacidad" : "/reservar",
-        promo: isLegalNotice ? null : promoEmailPayload,
+        promo: announcementKind === "promo" ? promoEmailPayload : null,
         recipients: targetRecipients.map((r) => ({
           email: r.email,
           full_name: r.full_name || "Clienta",
@@ -2533,7 +2541,7 @@ export async function sendAnnouncementAction(input: {
         {
           title: cleanTitle,
           body:
-            !isLegalNotice && promoEmailPayload
+            announcementKind === "promo" && promoEmailPayload
               ? `${cleanMessage} · Código: ${promoEmailPayload.code} (${promoEmailPayload.discountLabel})`
               : cleanMessage,
           url: isLegalNotice ? "/privacidad" : "/reservar?tab=history",
@@ -2614,6 +2622,90 @@ export async function sendAnnouncementAction(input: {
         err instanceof Error
           ? err.message
           : "Error enviando el aviso de promoción.",
+    };
+  }
+}
+
+export async function updateScheduledAnnouncementAction(input: {
+  id: string;
+  title: string;
+  message: string;
+  promoId?: string | null;
+  targetAudience: "all_clients" | "birthday_month";
+  announcementKind?: "promo" | "info" | "legal";
+  scheduledFor: string;
+}): Promise<
+  { ok: true; announcement: Announcement } | { ok: false; error: string }
+> {
+  try {
+    await requireAdmin();
+    const supabase = await createClient();
+
+    const cleanTitle = input.title.trim();
+    const cleanMessage = input.message.trim();
+    if (!cleanTitle || !cleanMessage) {
+      return {
+        ok: false,
+        error: "Escribe un título y un mensaje para guardar el aviso.",
+      };
+    }
+
+    const scheduledDate = new Date(input.scheduledFor);
+    if (Number.isNaN(scheduledDate.getTime())) {
+      return {
+        ok: false,
+        error: "La fecha u hora programada no es válida.",
+      };
+    }
+    if (scheduledDate.getTime() <= Date.now() + 60_000) {
+      return {
+        ok: false,
+        error:
+          "Elige una fecha y hora futura (al menos 2 minutos desde ahora).",
+      };
+    }
+
+    const announcementKind: "promo" | "info" | "legal" =
+      input.announcementKind === "legal"
+        ? "legal"
+        : input.announcementKind === "info"
+        ? "info"
+        : "promo";
+
+    const { data, error } = await supabase
+      .from("announcements")
+      .update({
+        title: cleanTitle,
+        message: cleanMessage,
+        promo_id:
+          announcementKind === "promo" && input.promoId ? input.promoId : null,
+        target_audience: input.targetAudience,
+        announcement_kind: announcementKind,
+        scheduled_for: scheduledDate.toISOString(),
+      })
+      .eq("id", input.id)
+      .eq("status", "scheduled")
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        ok: false,
+        error:
+          error?.message ||
+          "No se pudo actualizar el aviso programado (tal vez ya fue enviado o cancelado).",
+      };
+    }
+
+    revalidatePath("/admin");
+    return { ok: true, announcement: data as Announcement };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error actualizando el aviso programado.",
     };
   }
 }
@@ -2714,8 +2806,12 @@ export async function sendScheduledAnnouncementNowAction(
           )
         : allClients;
 
+    const annKind = ann.announcement_kind ?? "promo";
+    const isLegalNotice = annKind === "legal";
+    const isInfoNotice = annKind === "info";
+
     let attachedPromo: Promotion | null = null;
-    if (ann.promo_id && ann.announcement_kind !== "legal") {
+    if (ann.promo_id && annKind === "promo") {
       const { data: promoData } = await supabase
         .from("promotions")
         .select("*")
@@ -2740,8 +2836,6 @@ export async function sendScheduledAnnouncementNowAction(
         }
       : null;
 
-    const isLegalNotice = ann.announcement_kind === "legal";
-
     const [stats] = await Promise.all([
       sendPromotionalAnnouncementEmail({
         brandName: settings.brand_name,
@@ -2750,12 +2844,16 @@ export async function sendScheduledAnnouncementNowAction(
         message: ann.message,
         badgeLabel: isLegalNotice
           ? "Aviso Importante · Privacidad"
+          : isInfoNotice
+          ? "Comunicado"
           : "Promoción Especial",
         ctaLabel: isLegalNotice
           ? "Leer Política de Privacidad"
+          : isInfoNotice
+          ? "Agendar mi cita"
           : "Agendar mi cita ahora",
         ctaPath: isLegalNotice ? "/privacidad" : "/reservar",
-        promo: isLegalNotice ? null : promoEmailPayload,
+        promo: annKind === "promo" ? promoEmailPayload : null,
         recipients: targetRecipients.map((r) => ({
           email: r.email,
           full_name: r.full_name || "Clienta",
@@ -2765,7 +2863,7 @@ export async function sendScheduledAnnouncementNowAction(
         {
           title: ann.title,
           body:
-            !isLegalNotice && promoEmailPayload
+            annKind === "promo" && promoEmailPayload
               ? `${ann.message} · Código: ${promoEmailPayload.code} (${promoEmailPayload.discountLabel})`
               : ann.message,
           url: isLegalNotice ? "/privacidad" : "/reservar?tab=history",

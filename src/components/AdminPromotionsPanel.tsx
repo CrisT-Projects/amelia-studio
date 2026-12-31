@@ -26,6 +26,7 @@ import {
   deletePromotionAction,
   sendAnnouncementAction,
   sendScheduledAnnouncementNowAction,
+  updateScheduledAnnouncementAction,
   upsertPromotionAction,
 } from "@/app/admin/actions";
 import {
@@ -67,6 +68,33 @@ function formatScheduledDateTimeCO(iso: string | null | undefined): string {
   } catch {
     return iso;
   }
+}
+
+function parseScheduledToBogotaParts(iso: string | null | undefined): {
+  date: string;
+  time: string;
+} {
+  if (!iso) return { date: getLocalTodayISO(), time: "09:00" };
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return { date: getLocalTodayISO(), time: "09:00" };
+  }
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Bogota",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  const rawHour = get("hour");
+  const hh = rawHour === "24" ? "00" : rawHour;
+  return {
+    date: `${get("year")}-${get("month")}-${get("day")}`,
+    time: `${hh}:${get("minute")}`,
+  };
 }
 
 export function AdminPromotionsPanel({
@@ -124,7 +152,7 @@ export function AdminPromotionsPanel({
   const [maxUses, setMaxUses] = useState("");
 
   // Announcement Form State
-  const [annKind, setAnnKind] = useState<"promo" | "legal">("promo");
+  const [annKind, setAnnKind] = useState<"promo" | "info" | "legal">("promo");
   const [annTitle, setAnnTitle] = useState("");
   const [annMessage, setAnnMessage] = useState("");
   const [annPromoId, setAnnPromoId] = useState("");
@@ -136,6 +164,21 @@ export function AdminPromotionsPanel({
     getLocalTodayISO()
   );
   const [annScheduleTime, setAnnScheduleTime] = useState("09:00");
+
+  // Edit Scheduled Announcement Modal State
+  const [editingScheduled, setEditingScheduled] = useState<Announcement | null>(
+    null
+  );
+  const [editKind, setEditKind] = useState<"promo" | "info" | "legal">("promo");
+  const [editTitle, setEditTitle] = useState("");
+  const [editMessage, setEditMessage] = useState("");
+  const [editPromoId, setEditPromoId] = useState("");
+  const [editTarget, setEditTarget] = useState<"all_clients" | "birthday_month">(
+    "all_clients"
+  );
+  const [editDate, setEditDate] = useState("");
+  const [editTime, setEditTime] = useState("09:00");
+  const [savingScheduledEdit, setSavingScheduledEdit] = useState(false);
 
   const scheduledAnnouncements = useMemo(
     () =>
@@ -361,7 +404,7 @@ export function AdminPromotionsPanel({
       const res = await sendAnnouncementAction({
         title: annTitle,
         message: annMessage,
-        promoId: annKind === "legal" ? null : annPromoId || null,
+        promoId: annKind === "promo" ? annPromoId || null : null,
         targetAudience: annTarget,
         announcementKind: annKind,
         scheduledFor: scheduledIso,
@@ -393,6 +436,72 @@ export function AdminPromotionsPanel({
         );
       }
     });
+  }
+
+  function openEditScheduledModal(ann: Announcement) {
+    const { date, time } = parseScheduledToBogotaParts(ann.scheduled_for);
+    setEditingScheduled(ann);
+    setEditKind(
+      ann.announcement_kind === "legal"
+        ? "legal"
+        : ann.announcement_kind === "info"
+        ? "info"
+        : "promo"
+    );
+    setEditTitle(ann.title);
+    setEditMessage(ann.message);
+    setEditPromoId(ann.promo_id ?? "");
+    setEditTarget(ann.target_audience);
+    setEditDate(date);
+    setEditTime(time);
+  }
+
+  function closeEditScheduledModal() {
+    if (savingScheduledEdit) return;
+    setEditingScheduled(null);
+  }
+
+  async function handleSaveScheduledEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingScheduled) return;
+    if (!editDate || !editTime) {
+      onNotify("error", "Selecciona la fecha y hora para el aviso programado.");
+      return;
+    }
+    const scheduledIso = `${editDate}T${editTime}:00-05:00`;
+    if (new Date(scheduledIso).getTime() <= Date.now() + 60_000) {
+      onNotify(
+        "error",
+        "La fecha y hora programada debe ser al menos 2 minutos en el futuro."
+      );
+      return;
+    }
+
+    setSavingScheduledEdit(true);
+    const res = await updateScheduledAnnouncementAction({
+      id: editingScheduled.id,
+      title: editTitle,
+      message: editMessage,
+      promoId: editKind === "promo" ? editPromoId || null : null,
+      targetAudience: editTarget,
+      announcementKind: editKind,
+      scheduledFor: scheduledIso,
+    });
+    setSavingScheduledEdit(false);
+
+    if (!res.ok) {
+      onNotify("error", res.error);
+      return;
+    }
+
+    onAnnouncementUpdated?.(res.announcement);
+    setEditingScheduled(null);
+    onNotify(
+      "success",
+      `Aviso programado actualizado para el ${formatScheduledDateTimeCO(
+        res.announcement.scheduled_for
+      )}.`
+    );
   }
 
   async function handleCancelScheduled(ann: Announcement) {
@@ -857,7 +966,7 @@ export function AdminPromotionsPanel({
                   <label className="mb-1.5 block text-xs font-medium text-muted-fg">
                     Tipo de aviso
                   </label>
-                  <div className="grid grid-cols-2 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
+                  <div className="grid grid-cols-3 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
                     <button
                       type="button"
                       onClick={() => setAnnKind("promo")}
@@ -867,7 +976,21 @@ export function AdminPromotionsPanel({
                           : "text-muted-fg hover:text-fg"
                       }`}
                     >
-                      Promoción / Bono
+                      Promoción
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAnnKind("info");
+                        setAnnPromoId("");
+                      }}
+                      className={`rounded-lg py-2 transition cursor-pointer ${
+                        annKind === "info"
+                          ? "bg-primary text-primary-fg shadow-xs"
+                          : "text-muted-fg hover:text-fg"
+                      }`}
+                    >
+                      Informativo
                     </button>
                     <button
                       type="button"
@@ -881,7 +1004,7 @@ export function AdminPromotionsPanel({
                           : "text-muted-fg hover:text-fg"
                       }`}
                     >
-                      Informativo
+                      Privacidad
                     </button>
                   </div>
                 </div>
@@ -1099,6 +1222,13 @@ export function AdminPromotionsPanel({
                           ? "🎂 Cumpleañeras"
                           : "👥 Todas"}
                       </span>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-surface px-2.5 py-1 text-[11px] font-medium text-accent border border-accent/30 whitespace-nowrap">
+                        {a.announcement_kind === "legal"
+                          ? "Privacidad"
+                          : a.announcement_kind === "info"
+                          ? "Informativo"
+                          : "Promoción"}
+                      </span>
                     </div>
 
                     {/* Title & Message */}
@@ -1113,6 +1243,15 @@ export function AdminPromotionsPanel({
 
                     {/* Action buttons bar */}
                     <div className="flex flex-wrap items-center justify-end gap-2 border-t border-amber-200/80 pt-2.5">
+                      <button
+                        type="button"
+                        disabled={busyAnnouncementId === a.id}
+                        onClick={() => openEditScheduledModal(a)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3.5 py-1.5 text-xs font-medium text-fg hover:border-accent hover:text-accent disabled:opacity-50 cursor-pointer"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        Editar
+                      </button>
                       <button
                         type="button"
                         disabled={busyAnnouncementId === a.id}
@@ -1189,6 +1328,220 @@ export function AdminPromotionsPanel({
               </div>
             )}
           </CollapsibleSection>
+        </div>
+      )}
+
+      {/* Edit Scheduled Announcement Modal Popup */}
+      {editingScheduled && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4 backdrop-blur-xs"
+          onClick={closeEditScheduledModal}
+        >
+          <div
+            className="w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-accent/25 bg-surface p-5 sm:p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border/70 pb-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
+                  Aviso programado
+                </p>
+                <h3 className="font-display text-2xl font-semibold text-fg">
+                  Editar aviso programado
+                </h3>
+                <p className="mt-0.5 text-xs text-muted-fg">
+                  Ajusta el tipo, mensaje, destinatarias o fecha/hora antes de su
+                  envío.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeEditScheduledModal}
+                aria-label="Cerrar"
+                className="rounded-full p-1.5 text-muted-fg hover:bg-surface-muted hover:text-fg cursor-pointer shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveScheduledEdit} className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-muted-fg">
+                    Tipo de aviso
+                  </label>
+                  <div className="grid grid-cols-3 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setEditKind("promo")}
+                      className={`rounded-lg py-2 transition cursor-pointer ${
+                        editKind === "promo"
+                          ? "bg-primary text-primary-fg shadow-xs"
+                          : "text-muted-fg hover:text-fg"
+                      }`}
+                    >
+                      Promoción
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditKind("info");
+                        setEditPromoId("");
+                      }}
+                      className={`rounded-lg py-2 transition cursor-pointer ${
+                        editKind === "info"
+                          ? "bg-primary text-primary-fg shadow-xs"
+                          : "text-muted-fg hover:text-fg"
+                      }`}
+                    >
+                      Informativo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditKind("legal");
+                        setEditPromoId("");
+                      }}
+                      className={`rounded-lg py-2 transition cursor-pointer ${
+                        editKind === "legal"
+                          ? "bg-primary text-primary-fg shadow-xs"
+                          : "text-muted-fg hover:text-fg"
+                      }`}
+                    >
+                      Privacidad
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-muted-fg">
+                    Destinatarias
+                  </label>
+                  <div className="grid grid-cols-2 rounded-xl border border-accent/25 bg-surface-muted p-1 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setEditTarget("all_clients")}
+                      className={`rounded-lg py-2 transition cursor-pointer ${
+                        editTarget === "all_clients"
+                          ? "bg-accent text-accent-fg shadow-xs"
+                          : "text-muted-fg hover:text-fg"
+                      }`}
+                    >
+                      Todas ({clientStats.totalClients})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditTarget("birthday_month")}
+                      className={`rounded-lg py-2 transition cursor-pointer ${
+                        editTarget === "birthday_month"
+                          ? "bg-accent text-accent-fg shadow-xs"
+                          : "text-muted-fg hover:text-fg"
+                      }`}
+                    >
+                      Cumple ({clientStats.birthdayMonthClients})
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {editKind === "promo" && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-muted-fg">
+                    Adjuntar bono / código activo (opcional)
+                  </label>
+                  <select
+                    value={editPromoId}
+                    onChange={(e) => setEditPromoId(e.target.value)}
+                    className="w-full rounded-xl border border-border bg-bg/50 px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  >
+                    <option value="">Sin código adjunto (solo aviso)</option>
+                    {activePromotions.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.code} — {p.title} ({formatDiscount(p)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-fg">
+                  Título / Asunto del aviso
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full rounded-xl border border-border bg-bg/50 px-3.5 py-2.5 text-sm text-fg focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-fg">
+                  Mensaje para tus clientas
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  value={editMessage}
+                  onChange={(e) => setEditMessage(e.target.value)}
+                  className="w-full rounded-xl border border-border bg-bg/50 p-3 text-sm text-fg focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-2xl border border-border bg-bg/40 p-3.5">
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-muted-fg">
+                    Fecha de envío
+                  </span>
+                  <input
+                    type="date"
+                    required
+                    min={getLocalTodayISO()}
+                    value={editDate}
+                    onChange={(e) => setEditDate(e.target.value)}
+                    className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-muted-fg">
+                    Hora (hora Colombia)
+                  </span>
+                  <input
+                    type="time"
+                    required
+                    value={editTime}
+                    onChange={(e) => setEditTime(e.target.value)}
+                    className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-fg focus:border-accent focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-border/70 pt-3">
+                <button
+                  type="button"
+                  disabled={savingScheduledEdit}
+                  onClick={closeEditScheduledModal}
+                  className="rounded-xl border border-border px-4 py-2 text-xs font-medium text-fg hover:bg-surface-muted cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingScheduledEdit}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  {savingScheduledEdit ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CalendarClock className="h-3.5 w-3.5" />
+                  )}
+                  Guardar cambios
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </section>

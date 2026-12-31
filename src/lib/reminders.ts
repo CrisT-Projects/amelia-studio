@@ -241,7 +241,11 @@ export async function dispatchDueScheduledAnnouncements(params?: {
       validUntil?: string | null;
     } | null = null;
 
-    if (ann.promo_id && ann.announcement_kind !== "legal") {
+    const kind = ann.announcement_kind ?? "promo";
+    const isLegalNotice = kind === "legal";
+    const isInfoNotice = kind === "info";
+
+    if (ann.promo_id && kind === "promo") {
       const { data: promoData } = await supabase
         .from("promotions")
         .select("*")
@@ -266,7 +270,6 @@ export async function dispatchDueScheduledAnnouncements(params?: {
       }
     }
 
-    const isLegalNotice = ann.announcement_kind === "legal";
     const currentMonth = new Date().getMonth() + 1;
 
     const [stats] = await Promise.all([
@@ -277,12 +280,16 @@ export async function dispatchDueScheduledAnnouncements(params?: {
         message: ann.message,
         badgeLabel: isLegalNotice
           ? "Aviso Importante · Privacidad"
+          : isInfoNotice
+          ? "Comunicado"
           : "Promoción Especial",
         ctaLabel: isLegalNotice
           ? "Leer Política de Privacidad"
+          : isInfoNotice
+          ? "Agendar mi cita"
           : "Agendar mi cita ahora",
         ctaPath: isLegalNotice ? "/privacidad" : "/reservar",
-        promo: isLegalNotice ? null : promoPayload,
+        promo: kind === "promo" ? promoPayload : null,
         recipients: recipients.map((r) => ({
           email: r.email,
           full_name: r.full_name || "Clienta",
@@ -292,7 +299,7 @@ export async function dispatchDueScheduledAnnouncements(params?: {
         {
           title: ann.title,
           body:
-            !isLegalNotice && promoPayload
+            kind === "promo" && promoPayload
               ? `${ann.message} · Código: ${promoPayload.code} (${promoPayload.discountLabel})`
               : ann.message,
           url: isLegalNotice ? "/privacidad" : "/reservar?tab=history",
